@@ -3,6 +3,7 @@ package com.example.trumpfnester
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.hypot
 
 object TrumpfLstGenerator {
@@ -19,7 +20,16 @@ object TrumpfLstGenerator {
         val uniqueParts = placedParts.map { it.part }.distinctBy { it.name }
 
         val gridSol = if (parts.size == 1) NesterEngine.calculateBestGrid(parts.first(), config) else null
-        val isFullGrid = gridSol != null &&
+        val isAutoGridUnchanged = gridSol != null &&
+                placedParts.size == gridSol.placedList.size &&
+                placedParts.zip(gridSol.placedList).all { (a, b) ->
+                    abs(a.x - b.x) < 0.01 &&
+                    abs(a.y - b.y) < 0.01 &&
+                    a.rotationAngle == b.rotationAngle &&
+                    !a.mirrorX && !a.mirrorY
+                }
+        val isFullGrid = isAutoGridUnchanged &&
+                gridSol != null &&
                 gridSol.placedList.size == gridSol.cols * gridSol.rows &&
                 gridSol.placedList.isNotEmpty()
 
@@ -82,6 +92,15 @@ object TrumpfLstGenerator {
                 sb.appendLine("${nextN()};(PART: ${partIdx + 1} INSTANCE: $count)")
                 sb.appendLine("${nextN()}X${fmt3(placed.x)}Y${fmt3(placed.y)}")
 
+                val hasMirror = placed.mirrorX || placed.mirrorY
+                if (placed.mirrorX && placed.mirrorY) {
+                    sb.appendLine("${nextN()}MIRROR X0 Y0")
+                } else if (placed.mirrorX) {
+                    sb.appendLine("${nextN()}MIRROR X0")
+                } else if (placed.mirrorY) {
+                    sb.appendLine("${nextN()}MIRROR Y0")
+                }
+
                 if (placed.rotationAngle != 0.0) {
                     sb.appendLine("${nextN()}ROT RPL=${fmt2(placed.rotationAngle)}")
                 }
@@ -90,6 +109,9 @@ object TrumpfLstGenerator {
 
                 if (placed.rotationAngle != 0.0) {
                     sb.appendLine("${nextN()}ROT")
+                }
+                if (hasMirror) {
+                    sb.appendLine("${nextN()}MIRROR")
                 }
 
                 sb.appendLine("${nextN()}TC_PART_END($count)")
