@@ -31,9 +31,7 @@ object NesterEngine {
             val maxCols = if (usableW + 0.001 >= effW) ((usableW - effW + 0.001) / stepX).toInt() + 1 else 0
             val maxRows = if (usableH + 0.001 >= effH) ((usableH - effH + 0.001) / stepY).toInt() + 1 else 0
 
-            // Старт по X от левого края + отступ (при повороте на 90° сдвиг на effW)
             val startX = if (rot90) config.edgeMargin + effW else config.edgeMargin
-            // Старт по Y от противоположного (нижнего) края листа вверх
             val startY = config.sheetHeight - config.edgeMargin - effH
 
             val placed = mutableListOf<PlacedPart>()
@@ -57,7 +55,6 @@ object NesterEngine {
             val actualRows = if (maxCols > 0 && count > 0) ceil(count.toDouble() / maxCols).toInt() else 0
             val actualCols = minOf(maxCols, count)
 
-            // Для цикла FOR ROW в LST используем отрицательный шаг -stepY, т.к. идём от низа листа вверх
             return GridSolution(part, actualCols, actualRows, stepX, -stepY, startX, startY, angle, placed)
         }
 
