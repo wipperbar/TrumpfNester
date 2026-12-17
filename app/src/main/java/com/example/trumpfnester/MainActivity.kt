@@ -25,12 +25,17 @@ import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.hypot
+import kotlin.math.sin
 
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -42,6 +47,7 @@ class MainActivity : ComponentActivity() {
         }
     }
 }
+
 @Composable
 fun NesterScreen() {
     val context = LocalContext.current
@@ -72,11 +78,14 @@ fun NesterScreen() {
     var candidateParts by remember { mutableStateOf<List<DxfPart>>(emptyList()) }
     var placedParts by remember { mutableStateOf<List<PlacedPart>>(emptyList()) }
 
+    var showShapeDialog by remember { mutableStateOf(false) }
+    var generatedPartForDxf by remember { mutableStateOf<DxfPart?>(null) }
+
     var zoomScale by remember { mutableFloatStateOf(1f) }
     var panOffset by remember { mutableStateOf(Offset.Zero) }
     var isDragPartsMode by remember { mutableStateOf(false) }
     var selectedPartIndex by remember { mutableIntStateOf(-1) }
-
+    var snapTargetMm by remember { mutableStateOf<Offset?>(null) }
     fun parseNum(text: String, fallback: Double): Double =
         text.replace(',', '.').trim().toDoubleOrNull() ?: fallback
 
@@ -112,6 +121,7 @@ fun NesterScreen() {
             placedParts = emptyList()
         }
     }
+
     val dxfPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         uri?.let {
             var realName = "part_${loadedParts.size + 1}.dxf"
@@ -136,57 +146,16 @@ fun NesterScreen() {
         }
     }
 
-    if (candidateParts.isNotEmpty()) {
-        AlertDialog(
-            onDismissRequest = { candidateParts = emptyList() },
-            title = { Text("Найдено деталей в DXF: ${candidateParts.size}") },
-            text = {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .heightIn(max = 320.dp)
-                        .verticalScroll(rememberScrollState()),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text("Выберите деталь для вставки на лист:", style = MaterialTheme.typography.bodySmall)
-                    candidateParts.forEachIndexed { idx, part ->
-                        val holesCount = part.contours.count { it.isHole }
-                        OutlinedButton(
-                            onClick = {
-                                val qty = partQty.toIntOrNull()?.coerceAtLeast(1) ?: 1
-                                loadedParts = loadedParts + part.copy(quantity = qty)
-                                candidateParts = emptyList()
-                                zoomScale = 1f
-                                panOffset = Offset.Zero
-                            },
-                            modifier = Modifier.fillMaxWidth()
-                        ) {
-                            Column(modifier = Modifier.fillMaxWidth()) {
-                                Text("Деталь #${idx + 1}: ${part.name}", style = MaterialTheme.typography.labelLarge)
-                                Text(
-                                    text = String.format(Locale.US, "Размер: %.1f × %.1f мм | Отверстий: %d", part.width, part.height, holesCount),
-                                    style = MaterialTheme.typography.bodySmall
-                                )
-                            }
-                        }
-                    }
+    val dxfExporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/dxf")) { uri: Uri? ->
+        uri?.let {
+            generatedPartForDxf?.let { part ->
+                val dxfText = ShapeGenerator.exportToDxf(part)
+                context.contentResolver.openOutputStream(it)?.use { out ->
+                    out.write(dxfText.toByteArray())
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = {
-                    val qty = partQty.toIntOrNull()?.coerceAtLeast(1) ?: 1
-                    loadedParts = loadedParts + candidateParts.map { it.copy(quantity = qty) }
-                    candidateParts = emptyList()
-                }) {
-                    Text("Вставить все")
-                }
-            },
-            dismissButton = {
-                TextButton(onClick = { candidateParts = emptyList() }) {
-                    Text("Отмена")
-                }
+                Toast.makeText(context, "Чертёж .DXF сохранён!", Toast.LENGTH_SHORT).show()
             }
-        )
+        }
     }
 
     val lstSaver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri: Uri? ->
@@ -208,7 +177,7 @@ fun NesterScreen() {
         modifier = Modifier
             .fillMaxSize()
             .padding(16.dp)
-            .verticalScroll(rememberScrollState()),
+            .verticalScroll(rememberScrollState(), enabled = !isDragPartsMode),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         Text("TRUMPF TruLaser 3030 (3200 Вт)", style = MaterialTheme.typography.titleLarge)
@@ -219,7 +188,7 @@ fun NesterScreen() {
                     selected = selectedMetal == metal,
                     onClick = {
                         selectedMetal = metal
-                        if (metal == MetalType.STAINLESS && (thickness.toDoubleOrNull() ?: 2.0) > 12.7) {
+                        if (metal == MetalType.STAINLESS && (parseNum(thickness, 2.0)) > 12.7) {
                             thickness = "2.0"
                         }
                     },
@@ -264,71 +233,55 @@ fun NesterScreen() {
             onClick = { showTechSettings = !showTechSettings },
             modifier = Modifier.fillMaxWidth()
         ) {
-            Text(if (showTechSettings) "▲ Скрыть настройки технологии TRUMPF" else "▼ Настройки технологии TRUMPF (Врезка, Прожиг, Выпаривание)")
+            Text(if (showTechSettings) "▲ Скрыть настройки технологии" else "▼ Настройки технологии (Врезка, Прожиг, Выпаривание)")
         }
 
         if (showTechSettings) {
             Card(modifier = Modifier.fillMaxWidth()) {
-                Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    Text("Режимы лазера и траектории", style = MaterialTheme.typography.titleSmall)
-
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
                         Text("Корректировка траектории (TC_LASERCORR)", modifier = Modifier.weight(1f))
                         Switch(checked = kerfCorrection, onCheckedChange = { kerfCorrection = it })
                     }
-
                     Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                        Text("Выпаривание плёнки / окалины (ABDAMPFEN 400)", modifier = Modifier.weight(1f))
+                        Text("Выпаривание плёнки (ABDAMPFEN 400)", modifier = Modifier.weight(1f))
                         Switch(checked = filmEvaporation, onCheckedChange = { filmEvaporation = it })
                     }
-
                     Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                        Text("Скоростной режим контура (SprintLine 110)", modifier = Modifier.weight(1f))
+                        Text("Скоростной режим (SprintLine 110)", modifier = Modifier.weight(1f))
                         Switch(checked = sprintLineCut, onCheckedChange = { sprintLineCut = it })
                     }
-
-                    Text("Тип прожига (TC_LASER_ON):", style = MaterialTheme.typography.labelMedium)
                     Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                         PierceMode.entries.forEach { mode ->
                             FilterChip(
                                 selected = pierceMode == mode,
                                 onClick = { pierceMode = mode },
-                                label = { Text(mode.label) },
+                                label = { Text(mode.label, maxLines = 1) },
                                 modifier = Modifier.weight(1f)
                             )
                         }
                     }
-
-                    Text("Врезка (подход к контуру):", style = MaterialTheme.typography.labelMedium)
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         OutlinedTextField(value = outerLeadIn, onValueChange = { outerLeadIn = it }, label = { Text("Наруж. (мм)") }, modifier = Modifier.weight(1f))
                         OutlinedTextField(value = holeLeadIn, onValueChange = { holeLeadIn = it }, label = { Text("Отверст. (мм)") }, modifier = Modifier.weight(1f))
                     }
-
                     Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                        Text("Дуговая врезка G02 (вместо прямой)", modifier = Modifier.weight(1f))
+                        Text("Дуговая врезка G02", modifier = Modifier.weight(1f))
                         Switch(checked = arcLeadIn, onCheckedChange = { arcLeadIn = it })
                     }
-
-                    Text("Переезды и циклы листа:", style = MaterialTheme.typography.titleSmall)
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         TransitionMode.entries.forEach { tMode ->
                             FilterChip(
                                 selected = transitionMode == tMode,
                                 onClick = { transitionMode = tMode },
-                                label = { Text(tMode.label) },
+                                label = { Text(tMode.label, maxLines = 1) },
                                 modifier = Modifier.weight(1f)
                             )
                         }
                     }
-
                     OutlinedTextField(value = posLevel, onValueChange = { posLevel = it }, label = { Text("Высота подъема головы TC_POS_LEVEL (мм)") }, modifier = Modifier.fillMaxWidth())
-
                     Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                        Text("Микроперемычки (TC_MICROJOINT)", modifier = Modifier.weight(1f))
+                        Text("Микроперемычки (MIJO-1)", modifier = Modifier.weight(1f))
                         Switch(checked = useMicrojoints, onCheckedChange = { useMicrojoints = it })
                     }
                     Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
@@ -360,25 +313,17 @@ fun NesterScreen() {
         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Button(
                 onClick = { dxfPicker.launch("*/*") },
-                contentPadding = PaddingValues(horizontal = 8.dp),
+                contentPadding = PaddingValues(horizontal = 6.dp),
                 modifier = Modifier.weight(1f)
             ) {
                 Text("+ DXF", maxLines = 1)
             }
             Button(
-                onClick = {
-                    val newQty = partQty.toIntOrNull()?.coerceAtLeast(1) ?: 1
-                    val updated = if (loadedParts.isNotEmpty()) {
-                        loadedParts.dropLast(1) + loadedParts.last().copy(quantity = newQty)
-                    } else loadedParts
-                    loadedParts = updated
-                    selectedPartIndex = -1
-                    placedParts = NesterEngine.nest(updated, buildConfig())
-                },
-                contentPadding = PaddingValues(horizontal = 8.dp),
-                modifier = Modifier.weight(1.2f)
+                onClick = { showShapeDialog = true },
+                contentPadding = PaddingValues(horizontal = 6.dp),
+                modifier = Modifier.weight(1.15f)
             ) {
-                Text("Пересчитать", maxLines = 1)
+                Text("+ Фигура", maxLines = 1)
             }
             OutlinedButton(
                 onClick = {
@@ -388,7 +333,7 @@ fun NesterScreen() {
                     zoomScale = 1f
                     panOffset = Offset.Zero
                 },
-                contentPadding = PaddingValues(horizontal = 8.dp)
+                contentPadding = PaddingValues(horizontal = 6.dp)
             ) {
                 Text("Сброс", maxLines = 1)
             }
@@ -405,13 +350,10 @@ fun NesterScreen() {
             Text("Выгрузить .LST (${placedParts.size} шт. на листе)")
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilterChip(
                 selected = !isDragPartsMode,
-                onClick = { isDragPartsMode = false; selectedPartIndex = -1 },
+                onClick = { isDragPartsMode = false; selectedPartIndex = -1; snapTargetMm = null },
                 label = { Text("Обзор (Зум / Сдвиг)", maxLines = 1) },
                 modifier = Modifier.weight(1f)
             )
@@ -425,20 +367,37 @@ fun NesterScreen() {
 
         val sW = parseNum(sheetW, 2500.0).toFloat().takeIf { it > 0f } ?: 2500f
         val sH = parseNum(sheetH, 1250.0).toFloat().takeIf { it > 0f } ?: 1250f
+
+        fun getPartBoundsMm(p: PlacedPart): List<Double> {
+            val rad = Math.toRadians(p.rotationAngle)
+            val cosA = cos(rad)
+            val sinA = sin(rad)
+            val mx = if (p.mirrorX) -1.0 else 1.0
+            val my = if (p.mirrorY) -1.0 else 1.0
+            val corners = listOf(
+                0.0 to 0.0,
+                p.part.width * mx to 0.0,
+                0.0 to p.part.height * my,
+                p.part.width * mx to p.part.height * my
+            ).map { (cx, cy) ->
+                (p.x + cx * cosA - cy * sinA) to (p.y + cx * sinA + cy * cosA)
+            }
+            return listOf(
+                corners.minOf { it.first },
+                corners.minOf { it.second },
+                corners.maxOf { it.first },
+                corners.maxOf { it.second }
+            )
+        }
         Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(280.dp)
+                .height(290.dp)
                 .background(Color(0xFF181818))
                 .clipToBounds()
                 .pointerInput(isDragPartsMode) {
                     if (!isDragPartsMode) {
-                        detectTapGestures(
-                            onDoubleTap = {
-                                zoomScale = 1f
-                                panOffset = Offset.Zero
-                            }
-                        )
+                        detectTapGestures(onDoubleTap = { zoomScale = 1f; panOffset = Offset.Zero })
                     }
                 }
                 .pointerInput(isDragPartsMode) {
@@ -450,7 +409,20 @@ fun NesterScreen() {
                         }
                     }
                 }
-                .pointerInput(isDragPartsMode, zoomScale, panOffset, sW, sH) {
+                .pointerInput(isDragPartsMode, zoomScale, panOffset, sW, sH, placedParts) {
+                    if (isDragPartsMode) {
+                        detectTapGestures { touchOffset ->
+                            val baseScale = minOf(size.width / sW, size.height / sH)
+                            val sheetX = ((touchOffset.x - panOffset.x) / zoomScale) / baseScale
+                            val sheetY = ((touchOffset.y - panOffset.y) / zoomScale) / baseScale
+                            selectedPartIndex = placedParts.indexOfLast { p ->
+                                val b = getPartBoundsMm(p)
+                                sheetX in (b[0] - 25.0)..(b[2] + 25.0) && sheetY in (b[1] - 25.0)..(b[3] + 25.0)
+                            }
+                        }
+                    }
+                }
+                .pointerInput(isDragPartsMode, zoomScale, panOffset, sW, sH, currentCfg) {
                     if (isDragPartsMode) {
                         detectDragGestures(
                             onDragStart = { touchOffset ->
@@ -458,30 +430,25 @@ fun NesterScreen() {
                                 val sheetX = ((touchOffset.x - panOffset.x) / zoomScale) / baseScale
                                 val sheetY = ((touchOffset.y - panOffset.y) / zoomScale) / baseScale
 
-                                val hitIdx = placedParts.indexOfLast { p ->
-                                    val rad = Math.toRadians(p.rotationAngle)
-                                    val cosA = kotlin.math.cos(rad)
-                                    val sinA = kotlin.math.sin(rad)
-                                    val mx = if (p.mirrorX) -1.0 else 1.0
-                                    val my = if (p.mirrorY) -1.0 else 1.0
-
-                                    val corners = listOf(
-                                        0.0 to 0.0,
-                                        p.part.width * mx to 0.0,
-                                        0.0 to p.part.height * my,
-                                        p.part.width * mx to p.part.height * my
-                                    ).map { (cx, cy) ->
-                                        (p.x + cx * cosA - cy * sinA) to (p.y + cx * sinA + cy * cosA)
+                                var hitIdx = -1
+                                if (selectedPartIndex in placedParts.indices) {
+                                    val b = getPartBoundsMm(placedParts[selectedPartIndex])
+                                    val cx = (b[0] + b[2]) / 2.0
+                                    val cy = (b[1] + b[3]) / 2.0
+                                    if (hypot(sheetX - cx, sheetY - cy) <= 45.0 / zoomScale) {
+                                        hitIdx = selectedPartIndex
                                     }
-
-                                    val minX = corners.minOf { it.first } - 8.0
-                                    val maxX = corners.maxOf { it.first } + 8.0
-                                    val minY = corners.minOf { it.second } - 8.0
-                                    val maxY = corners.maxOf { it.second } + 8.0
-                                    sheetX in minX..maxX && sheetY in minY..maxY
                                 }
-                                selectedPartIndex = hitIdx
+                                if (hitIdx == -1) {
+                                    hitIdx = placedParts.indexOfLast { p ->
+                                        val b = getPartBoundsMm(p)
+                                        sheetX in (b[0] - 25.0)..(b[2] + 25.0) && sheetY in (b[1] - 25.0)..(b[3] + 25.0)
+                                    }
+                                }
+                                if (hitIdx != -1) selectedPartIndex = hitIdx
                             },
+                            onDragEnd = { snapTargetMm = null },
+                            onDragCancel = { snapTargetMm = null },
                             onDrag = { change, dragAmount ->
                                 change.consume()
                                 if (selectedPartIndex in placedParts.indices) {
@@ -489,10 +456,68 @@ fun NesterScreen() {
                                     val dxMm = (dragAmount.x / zoomScale) / baseScale
                                     val dyMm = (dragAmount.y / zoomScale) / baseScale
                                     val cur = placedParts[selectedPartIndex]
-                                    val newX = (cur.x + dxMm).coerceIn(0.0, sW.toDouble())
-                                    val newY = (cur.y + dyMm).coerceIn(0.0, sH.toDouble())
+
+                                    var candX = (cur.x + dxMm).coerceIn(0.0, sW.toDouble())
+                                    var candY = (cur.y + dyMm).coerceIn(0.0, sH.toDouble())
+
+                                    val curBounds = getPartBoundsMm(cur.copy(x = candX, y = candY))
+                                    val offsetLeft = candX - curBounds[0]
+                                    val offsetRight = curBounds[2] - candX
+                                    val offsetTop = candY - curBounds[1]
+                                    val offsetBottom = curBounds[3] - candY
+
+                                    val snapDist = 12.0 / zoomScale
+                                    val margin = currentCfg.edgeMargin
+                                    val gap = currentCfg.partSpacing
+                                    var snappedX: Double? = null
+                                    var snappedY: Double? = null
+
+                                    val targetLeftEdges = mutableListOf(margin)
+                                    val targetRightEdges = mutableListOf(sW - margin)
+                                    val targetTopEdges = mutableListOf(margin)
+                                    val targetBottomEdges = mutableListOf(sH - margin)
+
+                                    placedParts.forEachIndexed { idx, other ->
+                                        if (idx != selectedPartIndex) {
+                                            val ob = getPartBoundsMm(other)
+                                            targetLeftEdges.add(ob[2] + gap)
+                                            targetLeftEdges.add(ob[0])
+                                            targetRightEdges.add(ob[0] - gap)
+                                            targetRightEdges.add(ob[2])
+                                            targetTopEdges.add(ob[3] + gap)
+                                            targetTopEdges.add(ob[1])
+                                            targetBottomEdges.add(ob[1] - gap)
+                                            targetBottomEdges.add(ob[3])
+                                        }
+                                    }
+
+                                    for (tx in targetLeftEdges) {
+                                        if (abs(curBounds[0] - tx) < snapDist) { candX = tx + offsetLeft; snappedX = tx; break }
+                                    }
+                                    if (snappedX == null) {
+                                        for (tx in targetRightEdges) {
+                                            if (abs(curBounds[2] - tx) < snapDist) { candX = tx - offsetRight; snappedX = tx; break }
+                                        }
+                                    }
+                                    for (ty in targetTopEdges) {
+                                        if (abs(curBounds[1] - ty) < snapDist) { candY = ty + offsetTop; snappedY = ty; break }
+                                    }
+                                    if (snappedY == null) {
+                                        for (ty in targetBottomEdges) {
+                                            if (abs(curBounds[3] - ty) < snapDist) { candY = ty - offsetBottom; snappedY = ty; break }
+                                        }
+                                    }
+
+                                    val finalBounds = getPartBoundsMm(cur.copy(x = candX, y = candY))
+                                    snapTargetMm = if (snappedX != null || snappedY != null) {
+                                        Offset(
+                                            (snappedX ?: ((finalBounds[0] + finalBounds[2]) / 2.0)).toFloat(),
+                                            (snappedY ?: ((finalBounds[1] + finalBounds[3]) / 2.0)).toFloat()
+                                        )
+                                    } else null
+
                                     placedParts = placedParts.toMutableList().apply {
-                                        this[selectedPartIndex] = cur.copy(x = newX, y = newY)
+                                        this[selectedPartIndex] = cur.copy(x = candX, y = candY)
                                     }
                                 }
                             }
@@ -504,6 +529,7 @@ fun NesterScreen() {
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer(
+                        transformOrigin = TransformOrigin(0f, 0f),
                         scaleX = zoomScale,
                         scaleY = zoomScale,
                         translationX = panOffset.x,
@@ -511,11 +537,7 @@ fun NesterScreen() {
                     )
             ) {
                 val scale = minOf(size.width / sW, size.height / sH)
-                drawRect(
-                    color = Color.Gray,
-                    size = Size(sW * scale, sH * scale),
-                    style = Stroke(width = 2f / zoomScale)
-                )
+                drawRect(color = Color.Gray, size = Size(sW * scale, sH * scale), style = Stroke(width = 2f / zoomScale))
 
                 val marginPx = (currentCfg.edgeMargin.toFloat() * scale)
                 if (marginPx > 0f && sW * scale > 2 * marginPx && sH * scale > 2 * marginPx) {
@@ -529,8 +551,8 @@ fun NesterScreen() {
 
                 placedParts.forEachIndexed { idx, placed ->
                     val rad = Math.toRadians(placed.rotationAngle)
-                    val cosA = kotlin.math.cos(rad)
-                    val sinA = kotlin.math.sin(rad)
+                    val cosA = cos(rad)
+                    val sinA = sin(rad)
                     val mx = if (placed.mirrorX) -1.0 else 1.0
                     val my = if (placed.mirrorY) -1.0 else 1.0
 
@@ -539,10 +561,7 @@ fun NesterScreen() {
                         val sy = py * my
                         val rx = sx * cosA - sy * sinA
                         val ry = sx * sinA + sy * cosA
-                        return Offset(
-                            ((placed.x + rx) * scale).toFloat(),
-                            ((placed.y + ry) * scale).toFloat()
-                        )
+                        return Offset(((placed.x + rx) * scale).toFloat(), ((placed.y + ry) * scale).toFloat())
                     }
 
                     val isSelected = (idx == selectedPartIndex)
@@ -588,15 +607,38 @@ fun NesterScreen() {
                             }
                         }
                     }
+
+                    if (isDragPartsMode && isSelected) {
+                        val b = getPartBoundsMm(placed)
+                        val centerPx = Offset((((b[0] + b[2]) / 2.0) * scale).toFloat(), (((b[1] + b[3]) / 2.0) * scale).toFloat())
+                        val rOuter = 18f / zoomScale
+                        val rInner = 8f / zoomScale
+                        val crossLen = 26f / zoomScale
+                        val targetStroke = 2f / zoomScale
+
+                        drawCircle(color = Color(0x33FF9800), radius = rOuter, center = centerPx)
+                        drawCircle(color = Color(0xFFFF9800), radius = rOuter, center = centerPx, style = Stroke(width = targetStroke))
+                        drawCircle(color = Color(0xFFFF9800), radius = rInner, center = centerPx, style = Stroke(width = targetStroke))
+                        drawLine(color = Color(0xFFFF9800), start = Offset(centerPx.x - crossLen, centerPx.y), end = Offset(centerPx.x + crossLen, centerPx.y), strokeWidth = targetStroke)
+                        drawLine(color = Color(0xFFFF9800), start = Offset(centerPx.x, centerPx.y - crossLen), end = Offset(centerPx.x, centerPx.y + crossLen), strokeWidth = targetStroke)
+                    }
+                }
+
+                snapTargetMm?.let { snapPt ->
+                    val spx = Offset(snapPt.x * scale, snapPt.y * scale)
+                    val rSnap = 14f / zoomScale
+                    val sw = 2.5f / zoomScale
+                    drawCircle(color = Color(0x5500E5FF), radius = rSnap, center = spx)
+                    drawCircle(color = Color(0xFF00E5FF), radius = rSnap, center = spx, style = Stroke(width = sw))
+                    drawLine(color = Color(0xFF00E5FF), start = Offset(spx.x - rSnap * 1.6f, spx.y), end = Offset(spx.x + rSnap * 1.6f, spx.y), strokeWidth = sw)
+                    drawLine(color = Color(0xFF00E5FF), start = Offset(spx.x, spx.y - rSnap * 1.6f), end = Offset(spx.x, spx.y + rSnap * 1.6f), strokeWidth = sw)
                 }
             }
 
             if (zoomScale > 1.05f) {
                 SmallFloatingActionButton(
                     onClick = { zoomScale = 1f; panOffset = Offset.Zero },
-                    modifier = Modifier
-                        .align(Alignment.TopEnd)
-                        .padding(8.dp)
+                    modifier = Modifier.align(Alignment.TopEnd).padding(8.dp)
                 ) {
                     Text("100%", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 6.dp))
                 }
@@ -624,18 +666,13 @@ fun NesterScreen() {
                         style = MaterialTheme.typography.labelMedium
                     )
 
-                    Row(
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                         OutlinedTextField(
                             value = customAngleText,
                             onValueChange = { txt ->
                                 customAngleText = txt
                                 val deg = parseNum(txt, sel.rotationAngle) % 360.0
-                                placedParts = placedParts.toMutableList().apply {
-                                    this[selectedPartIndex] = sel.copy(rotationAngle = deg)
-                                }
+                                placedParts = placedParts.toMutableList().apply { this[selectedPartIndex] = sel.copy(rotationAngle = deg) }
                             },
                             label = { Text("Угол (°)") },
                             singleLine = true,
@@ -644,25 +681,17 @@ fun NesterScreen() {
                         FilledTonalButton(
                             onClick = {
                                 val nextDeg = (sel.rotationAngle + 45.0) % 360.0
-                                placedParts = placedParts.toMutableList().apply {
-                                    this[selectedPartIndex] = sel.copy(rotationAngle = nextDeg)
-                                }
+                                placedParts = placedParts.toMutableList().apply { this[selectedPartIndex] = sel.copy(rotationAngle = nextDeg) }
                             },
                             contentPadding = PaddingValues(horizontal = 8.dp)
-                        ) {
-                            Text("+45°")
-                        }
+                        ) { Text("+45°") }
                         FilledTonalButton(
                             onClick = {
                                 val nextDeg = (sel.rotationAngle + 90.0) % 360.0
-                                placedParts = placedParts.toMutableList().apply {
-                                    this[selectedPartIndex] = sel.copy(rotationAngle = nextDeg)
-                                }
+                                placedParts = placedParts.toMutableList().apply { this[selectedPartIndex] = sel.copy(rotationAngle = nextDeg) }
                             },
                             contentPadding = PaddingValues(horizontal = 8.dp)
-                        ) {
-                            Text("+90°")
-                        }
+                        ) { Text("+90°") }
                     }
 
                     Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -672,10 +701,7 @@ fun NesterScreen() {
                                 val newMx = !sel.mirrorX
                                 val shiftX = if (newMx) sel.part.width else -sel.part.width
                                 placedParts = placedParts.toMutableList().apply {
-                                    this[selectedPartIndex] = sel.copy(
-                                        x = (sel.x + shiftX).coerceIn(0.0, sW.toDouble()),
-                                        mirrorX = newMx
-                                    )
+                                    this[selectedPartIndex] = sel.copy(x = (sel.x + shiftX).coerceIn(0.0, sW.toDouble()), mirrorX = newMx)
                                 }
                             },
                             label = { Text("Зерк. X", maxLines = 1) },
@@ -687,10 +713,7 @@ fun NesterScreen() {
                                 val newMy = !sel.mirrorY
                                 val shiftY = if (newMy) sel.part.height else -sel.part.height
                                 placedParts = placedParts.toMutableList().apply {
-                                    this[selectedPartIndex] = sel.copy(
-                                        y = (sel.y + shiftY).coerceIn(0.0, sH.toDouble()),
-                                        mirrorY = newMy
-                                    )
+                                    this[selectedPartIndex] = sel.copy(y = (sel.y + shiftY).coerceIn(0.0, sH.toDouble()), mirrorY = newMy)
                                 }
                             },
                             label = { Text("Зерк. Y", maxLines = 1) },
@@ -702,14 +725,11 @@ fun NesterScreen() {
                                 selectedPartIndex = -1
                             },
                             contentPadding = PaddingValues(horizontal = 8.dp)
-                        ) {
-                            Text("Удалить", maxLines = 1)
-                        }
+                        ) { Text("Удалить", maxLines = 1) }
                     }
                 }
             }
         }
-
         if (placedParts.isNotEmpty()) {
             val stats = CuttingCalculator.calculate(currentCfg, placedParts)
             val mins = stats.estimatedMinutes.toInt()
@@ -717,14 +737,9 @@ fun NesterScreen() {
 
             Card(
                 modifier = Modifier.fillMaxWidth(),
-                colors = CardDefaults.cardColors(
-                    containerColor = MaterialTheme.colorScheme.surfaceVariant
-                )
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
             ) {
-                Column(
-                    modifier = Modifier.padding(12.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                ) {
+                Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
                         text = "Расчет раскроя (${currentCfg.metalType.materialCode}, ${currentCfg.thickness} мм)",
                         style = MaterialTheme.typography.titleSmall
@@ -748,14 +763,142 @@ fun NesterScreen() {
                     }
                     Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
                         Text("Расчетное время резки:", style = MaterialTheme.typography.bodyMedium)
-                        Text(
-                            text = "~ $mins мин $secs сек",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.primary
-                        )
+                        Text(text = "~ $mins мин $secs сек", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
                     }
                 }
             }
         }
+    }
+
+    if (candidateParts.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { candidateParts = emptyList() },
+            title = { Text("Найдено деталей в DXF: ${candidateParts.size}") },
+            text = {
+                Column(
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp).verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    candidateParts.forEachIndexed { idx, part ->
+                        val holesCount = part.contours.count { it.isHole }
+                        OutlinedButton(
+                            onClick = {
+                                val qty = partQty.toIntOrNull()?.coerceAtLeast(1) ?: 1
+                                loadedParts = loadedParts + part.copy(quantity = qty)
+                                candidateParts = emptyList()
+                                zoomScale = 1f; panOffset = Offset.Zero
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Text("Деталь #${idx + 1}: ${part.name}", style = MaterialTheme.typography.labelLarge)
+                                Text(String.format(Locale.US, "Размер: %.1f × %.1f мм | Отверстий: %d", part.width, part.height, holesCount), style = MaterialTheme.typography.bodySmall)
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val qty = partQty.toIntOrNull()?.coerceAtLeast(1) ?: 1
+                    loadedParts = loadedParts + candidateParts.map { it.copy(quantity = qty) }
+                    candidateParts = emptyList()
+                }) { Text("Вставить все") }
+            },
+            dismissButton = { TextButton(onClick = { candidateParts = emptyList() }) { Text("Отмена") } }
+        )
+    }
+    if (showShapeDialog) {
+        var shapeType by remember { mutableStateOf(ParametricShapeType.RECTANGLE) }
+        var dimA by remember { mutableStateOf("200") }
+        var dimB by remember { mutableStateOf("100") }
+        var holeD by remember { mutableStateOf("0") }
+        var cornerD by remember { mutableStateOf("0") }
+        var cornerOff by remember { mutableStateOf("15") }
+        var boltCnt by remember { mutableStateOf("4") }
+        var pcdD by remember { mutableStateOf("150") }
+        var polySides by remember { mutableStateOf("6") }
+
+        fun buildCurrentShape(): DxfPart {
+            val qty = partQty.toIntOrNull()?.coerceAtLeast(1) ?: 1
+            val a = parseNum(dimA, 100.0).coerceAtLeast(1.0)
+            val b = parseNum(dimB, 100.0).coerceAtLeast(1.0)
+            val hd = parseNum(holeD, 0.0).coerceAtLeast(0.0)
+            return when (shapeType) {
+                ParametricShapeType.RECTANGLE -> ShapeGenerator.createRectangle(a, b, parseNum(cornerD, 0.0), parseNum(cornerOff, 15.0), hd, qty)
+                ParametricShapeType.FLANGE -> ShapeGenerator.createFlange(a, hd, boltCnt.toIntOrNull() ?: 0, parseNum(cornerD, 0.0), parseNum(pcdD, a * 0.75), qty)
+                ParametricShapeType.GUSSET -> ShapeGenerator.createGusset(a, b, hd, qty)
+                ParametricShapeType.POLYGON -> ShapeGenerator.createPolygon(polySides.toIntOrNull() ?: 6, a, hd, qty)
+            }
+        }
+
+        AlertDialog(
+            onDismissRequest = { showShapeDialog = false },
+            title = { Text("Конструктор детали") },
+            text = {
+                Column(modifier = Modifier.fillMaxWidth().verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        ParametricShapeType.entries.forEach { t ->
+                            FilterChip(selected = shapeType == t, onClick = { shapeType = t }, label = { Text(t.label) })
+                        }
+                    }
+                    when (shapeType) {
+                        ParametricShapeType.RECTANGLE -> {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(value = dimA, onValueChange = { dimA = it }, label = { Text("Ширина X (мм)") }, modifier = Modifier.weight(1f))
+                                OutlinedTextField(value = dimB, onValueChange = { dimB = it }, label = { Text("Высота Y (мм)") }, modifier = Modifier.weight(1f))
+                            }
+                            OutlinedTextField(value = holeD, onValueChange = { holeD = it }, label = { Text("Центр. отверстие Ø (мм, 0=нет)") }, modifier = Modifier.fillMaxWidth())
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(value = cornerD, onValueChange = { cornerD = it }, label = { Text("Угл. отв. Ø (мм)") }, modifier = Modifier.weight(1f))
+                                OutlinedTextField(value = cornerOff, onValueChange = { cornerOff = it }, label = { Text("Отступ от угла") }, modifier = Modifier.weight(1f))
+                            }
+                        }
+                        ParametricShapeType.FLANGE -> {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(value = dimA, onValueChange = { dimA = it }, label = { Text("Наруж. Ø (мм)") }, modifier = Modifier.weight(1f))
+                                OutlinedTextField(value = holeD, onValueChange = { holeD = it }, label = { Text("Внутр. Ø (мм)") }, modifier = Modifier.weight(1f))
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(value = boltCnt, onValueChange = { boltCnt = it }, label = { Text("Кол-во отв.") }, modifier = Modifier.weight(1f))
+                                OutlinedTextField(value = cornerD, onValueChange = { cornerD = it }, label = { Text("Отв. Ø (мм)") }, modifier = Modifier.weight(1f))
+                                OutlinedTextField(value = pcdD, onValueChange = { pcdD = it }, label = { Text("Ø центров") }, modifier = Modifier.weight(1f))
+                            }
+                        }
+                        ParametricShapeType.GUSSET -> {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(value = dimA, onValueChange = { dimA = it }, label = { Text("Катет X (мм)") }, modifier = Modifier.weight(1f))
+                                OutlinedTextField(value = dimB, onValueChange = { dimB = it }, label = { Text("Катет Y (мм)") }, modifier = Modifier.weight(1f))
+                            }
+                            OutlinedTextField(value = holeD, onValueChange = { holeD = it }, label = { Text("Отверстие Ø (мм, 0=нет)") }, modifier = Modifier.fillMaxWidth())
+                        }
+                        ParametricShapeType.POLYGON -> {
+                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                OutlinedTextField(value = polySides, onValueChange = { polySides = it }, label = { Text("Кол-во граней (N)") }, modifier = Modifier.weight(1f))
+                                OutlinedTextField(value = dimA, onValueChange = { dimA = it }, label = { Text("Опис. Ø (мм)") }, modifier = Modifier.weight(1f))
+                            }
+                            OutlinedTextField(value = holeD, onValueChange = { holeD = it }, label = { Text("Центр. отверстие Ø (мм)") }, modifier = Modifier.fillMaxWidth())
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val p = buildCurrentShape()
+                            generatedPartForDxf = p
+                            dxfExporter.launch("${p.name}.dxf")
+                        },
+                        modifier = Modifier.fillMaxWidth()
+                    ) { Text("Сохранить чертёж в .DXF") }
+                }
+            },
+            confirmButton = {
+                Button(onClick = {
+                    val newPart = buildCurrentShape()
+                    loadedParts = loadedParts + newPart
+                    zoomScale = 1f; panOffset = Offset.Zero
+                    showShapeDialog = false
+                }) { Text("+ На лист") }
+            },
+            dismissButton = { TextButton(onClick = { showShapeDialog = false }) { Text("Отмена") } }
+        )
     }
 }
