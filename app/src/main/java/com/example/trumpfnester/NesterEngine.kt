@@ -31,8 +31,10 @@ object NesterEngine {
             val maxCols = if (usableW + 0.001 >= effW) ((usableW - effW + 0.001) / stepX).toInt() + 1 else 0
             val maxRows = if (usableH + 0.001 >= effH) ((usableH - effH + 0.001) / stepY).toInt() + 1 else 0
 
+            // Старт по X от левого края + отступ (при повороте на 90° сдвиг на effW)
             val startX = if (rot90) config.edgeMargin + effW else config.edgeMargin
-            val startY = config.edgeMargin
+            // Старт по Y от противоположного (нижнего) края листа вверх
+            val startY = config.sheetHeight - config.edgeMargin - effH
 
             val placed = mutableListOf<PlacedPart>()
             var count = 0
@@ -43,7 +45,7 @@ object NesterEngine {
                         PlacedPart(
                             part = part,
                             x = startX + c * stepX,
-                            y = startY + r * stepY,
+                            y = startY - r * stepY,
                             rotationAngle = angle
                         )
                     )
@@ -55,7 +57,8 @@ object NesterEngine {
             val actualRows = if (maxCols > 0 && count > 0) ceil(count.toDouble() / maxCols).toInt() else 0
             val actualCols = minOf(maxCols, count)
 
-            return GridSolution(part, actualCols, actualRows, stepX, stepY, startX, startY, angle, placed)
+            // Для цикла FOR ROW в LST используем отрицательный шаг -stepY, т.к. идём от низа листа вверх
+            return GridSolution(part, actualCols, actualRows, stepX, -stepY, startX, startY, angle, placed)
         }
 
         val sol0 = eval(0.0)
@@ -74,11 +77,11 @@ object NesterEngine {
             .sortedByDescending { maxOf(it.width, it.height) }
 
         var cursorX = config.edgeMargin
-        var cursorY = config.edgeMargin
+        var cursorBottomY = config.sheetHeight - config.edgeMargin
         var currentRowHeight = 0.0
 
         val maxAllowedX = config.sheetWidth - config.edgeMargin + 0.001
-        val maxAllowedY = config.sheetHeight - config.edgeMargin + 0.001
+        val minAllowedY = config.edgeMargin - 0.001
 
         for (part in allInstances) {
             var effW = part.width
@@ -86,7 +89,7 @@ object NesterEngine {
             var angle = 0.0
 
             if (cursorX + effW > maxAllowedX) {
-                if (cursorX + part.height <= maxAllowedX && cursorY + part.width <= maxAllowedY) {
+                if (cursorX + part.height <= maxAllowedX && cursorBottomY - part.width >= minAllowedY) {
                     effW = part.height
                     effH = part.width
                     angle = 90.0
@@ -95,10 +98,10 @@ object NesterEngine {
 
             if (cursorX + effW > maxAllowedX) {
                 cursorX = config.edgeMargin
-                cursorY += currentRowHeight + config.partSpacing
+                cursorBottomY -= (currentRowHeight + config.partSpacing)
                 currentRowHeight = 0.0
 
-                if (part.width < part.height && cursorX + part.height <= maxAllowedX && cursorY + part.width <= maxAllowedY) {
+                if (part.width < part.height && cursorX + part.height <= maxAllowedX && cursorBottomY - part.width >= minAllowedY) {
                     effW = part.height
                     effH = part.width
                     angle = 90.0
@@ -109,9 +112,10 @@ object NesterEngine {
                 }
             }
 
-            if (cursorY + effH <= maxAllowedY && cursorX + effW <= maxAllowedX) {
+            val topY = cursorBottomY - effH
+            if (topY >= minAllowedY && cursorX + effW <= maxAllowedX) {
                 val insertX = if (angle == 90.0) cursorX + effW else cursorX
-                placed.add(PlacedPart(part, insertX, cursorY, angle))
+                placed.add(PlacedPart(part, insertX, topY, angle))
                 cursorX += effW + config.partSpacing
                 if (effH > currentRowHeight) currentRowHeight = effH
             }
