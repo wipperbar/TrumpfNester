@@ -10,6 +10,9 @@ import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
@@ -18,10 +21,13 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import java.util.Locale
@@ -36,7 +42,6 @@ class MainActivity : ComponentActivity() {
         }
     }
 }
-
 @Composable
 fun NesterScreen() {
     val context = LocalContext.current
@@ -64,29 +69,49 @@ fun NesterScreen() {
     var autoLoadSheet by remember { mutableStateOf(true) }
 
     var loadedParts by remember { mutableStateOf<List<DxfPart>>(emptyList()) }
+    var candidateParts by remember { mutableStateOf<List<DxfPart>>(emptyList()) }
     var placedParts by remember { mutableStateOf<List<PlacedPart>>(emptyList()) }
+
+    var zoomScale by remember { mutableFloatStateOf(1f) }
+    var panOffset by remember { mutableStateOf(Offset.Zero) }
+    var isDragPartsMode by remember { mutableStateOf(false) }
+    var selectedPartIndex by remember { mutableIntStateOf(-1) }
+
+    fun parseNum(text: String, fallback: Double): Double =
+        text.replace(',', '.').trim().toDoubleOrNull() ?: fallback
+
     fun buildConfig() = SheetConfig(
-        sheetWidth = sheetW.toDoubleOrNull() ?: 2500.0,
-        sheetHeight = sheetH.toDoubleOrNull() ?: 1250.0,
-        thickness = thickness.toDoubleOrNull() ?: 2.0,
+        sheetWidth = parseNum(sheetW, 2500.0),
+        sheetHeight = parseNum(sheetH, 1250.0),
+        thickness = parseNum(thickness, 2.0),
         metalType = selectedMetal,
-        edgeMargin = edgeMargin.toDoubleOrNull() ?: 10.0,
-        partSpacing = partSpacing.toDoubleOrNull() ?: 5.0,
+        edgeMargin = parseNum(edgeMargin, 10.0),
+        partSpacing = parseNum(partSpacing, 5.0),
         kerfCorrection = kerfCorrection,
         filmEvaporation = filmEvaporation,
         pierceMode = pierceMode,
         sprintLineCut = sprintLineCut,
-        outerLeadInLength = outerLeadIn.toDoubleOrNull() ?: 3.0,
-        holeLeadInLength = holeLeadIn.toDoubleOrNull() ?: 2.0,
+        outerLeadInLength = parseNum(outerLeadIn, 3.0),
+        holeLeadInLength = parseNum(holeLeadIn, 2.0),
         arcLeadIn = arcLeadIn,
         transitionMode = transitionMode,
-        posLevel = posLevel.toDoubleOrNull() ?: 40.0,
+        posLevel = parseNum(posLevel, 40.0),
         useMicrojoints = useMicrojoints,
         prePierceAll = prePierceAll,
         sheetMeasure = sheetMeasure,
         autoLoadSheet = autoLoadSheet
     )
 
+    LaunchedEffect(sheetW, sheetH, edgeMargin, partSpacing, partQty, loadedParts) {
+        selectedPartIndex = -1
+        if (loadedParts.isNotEmpty()) {
+            val newQty = partQty.toIntOrNull()?.coerceAtLeast(1) ?: 1
+            val updated = loadedParts.dropLast(1) + loadedParts.last().copy(quantity = newQty)
+            placedParts = NesterEngine.nest(updated, buildConfig())
+        } else {
+            placedParts = emptyList()
+        }
+    }
     val dxfPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         uri?.let {
             var realName = "part_${loadedParts.size + 1}.dxf"
@@ -97,25 +122,88 @@ fun NesterScreen() {
                 }
             }
             context.contentResolver.openInputStream(it)?.use { stream ->
-                val part = DxfParser.parse(stream, realName, partQty.toIntOrNull() ?: 1)
-                loadedParts = loadedParts + part
-                placedParts = NesterEngine.nest(loadedParts, buildConfig())
+                val foundParts = DxfParser.parseAll(stream, realName, partQty.toIntOrNull()?.coerceAtLeast(1) ?: 1)
+                if (foundParts.size == 1) {
+                    loadedParts = loadedParts + foundParts.first()
+                    zoomScale = 1f
+                    panOffset = Offset.Zero
+                } else if (foundParts.size > 1) {
+                    candidateParts = foundParts
+                } else {
+                    Toast.makeText(context, "Контуры в DXF не найдены", Toast.LENGTH_SHORT).show()
+                }
             }
         }
+    }
+
+    if (candidateParts.isNotEmpty()) {
+        AlertDialog(
+            onDismissRequest = { candidateParts = emptyList() },
+            title = { Text("Найдено деталей в DXF: ${candidateParts.size}") },
+            text = {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(max = 320.dp)
+                        .verticalScroll(rememberScrollState()),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Text("Выберите деталь для вставки на лист:", style = MaterialTheme.typography.bodySmall)
+                    candidateParts.forEachIndexed { idx, part ->
+                        val holesCount = part.contours.count { it.isHole }
+                        OutlinedButton(
+                            onClick = {
+                                val qty = partQty.toIntOrNull()?.coerceAtLeast(1) ?: 1
+                                loadedParts = loadedParts + part.copy(quantity = qty)
+                                candidateParts = emptyList()
+                                zoomScale = 1f
+                                panOffset = Offset.Zero
+                            },
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth()) {
+                                Text("Деталь #${idx + 1}: ${part.name}", style = MaterialTheme.typography.labelLarge)
+                                Text(
+                                    text = String.format(Locale.US, "Размер: %.1f × %.1f мм | Отверстий: %d", part.width, part.height, holesCount),
+                                    style = MaterialTheme.typography.bodySmall
+                                )
+                            }
+                        }
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = {
+                    val qty = partQty.toIntOrNull()?.coerceAtLeast(1) ?: 1
+                    loadedParts = loadedParts + candidateParts.map { it.copy(quantity = qty) }
+                    candidateParts = emptyList()
+                }) {
+                    Text("Вставить все")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { candidateParts = emptyList() }) {
+                    Text("Отмена")
+                }
+            }
+        )
     }
 
     val lstSaver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri: Uri? ->
         uri?.let {
             val cfg = buildConfig()
-            val progName = loadedParts.firstOrNull()?.name?.take(12) ?: "TRUMPF_3030"
-            val lstContent = TrumpfLstGenerator.generateLst(progName, cfg, loadedParts, placedParts)
+            val newQty = partQty.toIntOrNull()?.coerceAtLeast(1) ?: 1
+            val finalParts = if (loadedParts.isNotEmpty()) {
+                loadedParts.dropLast(1) + loadedParts.last().copy(quantity = newQty)
+            } else loadedParts
+            val progName = finalParts.firstOrNull()?.name?.take(12) ?: "TRUMPF_3030"
+            val lstContent = TrumpfLstGenerator.generateLst(progName, cfg, finalParts, placedParts)
             context.contentResolver.openOutputStream(it)?.use { out ->
                 out.write(lstContent.toByteArray())
             }
             Toast.makeText(context, "Файл .LST сохранен!", Toast.LENGTH_SHORT).show()
         }
     }
-
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -164,6 +252,7 @@ fun NesterScreen() {
                 )
             }
         }
+
         val currentCfg = buildConfig()
         Text(
             text = "Технология станка: ${currentCfg.getTrumpfTechTable()}",
@@ -268,20 +357,40 @@ fun NesterScreen() {
             OutlinedTextField(value = partQty, onValueChange = { partQty = it }, label = { Text("Кол-во") }, modifier = Modifier.weight(1f))
         }
 
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(onClick = { dxfPicker.launch("*/*") }, modifier = Modifier.weight(1f)) {
-                Text("+ DXF деталь")
-            }
+        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             Button(
-                onClick = { placedParts = NesterEngine.nest(loadedParts, buildConfig()) },
+                onClick = { dxfPicker.launch("*/*") },
+                contentPadding = PaddingValues(horizontal = 8.dp),
                 modifier = Modifier.weight(1f)
             ) {
-                Text("Пересчитать")
+                Text("+ DXF", maxLines = 1)
+            }
+            Button(
+                onClick = {
+                    val newQty = partQty.toIntOrNull()?.coerceAtLeast(1) ?: 1
+                    val updated = if (loadedParts.isNotEmpty()) {
+                        loadedParts.dropLast(1) + loadedParts.last().copy(quantity = newQty)
+                    } else loadedParts
+                    loadedParts = updated
+                    selectedPartIndex = -1
+                    placedParts = NesterEngine.nest(updated, buildConfig())
+                },
+                contentPadding = PaddingValues(horizontal = 8.dp),
+                modifier = Modifier.weight(1.2f)
+            ) {
+                Text("Пересчитать", maxLines = 1)
             }
             OutlinedButton(
-                onClick = { loadedParts = emptyList(); placedParts = emptyList() }
+                onClick = {
+                    loadedParts = emptyList()
+                    placedParts = emptyList()
+                    selectedPartIndex = -1
+                    zoomScale = 1f
+                    panOffset = Offset.Zero
+                },
+                contentPadding = PaddingValues(horizontal = 8.dp)
             ) {
-                Text("Сброс")
+                Text("Сброс", maxLines = 1)
             }
         }
 
@@ -296,69 +405,305 @@ fun NesterScreen() {
             Text("Выгрузить .LST (${placedParts.size} шт. на листе)")
         }
 
-        val sW = sheetW.toFloatOrNull() ?: 2500f
-        val sH = sheetH.toFloatOrNull() ?: 1250f
-        Canvas(
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            FilterChip(
+                selected = !isDragPartsMode,
+                onClick = { isDragPartsMode = false; selectedPartIndex = -1 },
+                label = { Text("Обзор (Зум / Сдвиг)", maxLines = 1) },
+                modifier = Modifier.weight(1f)
+            )
+            FilterChip(
+                selected = isDragPartsMode,
+                onClick = { isDragPartsMode = true },
+                label = { Text("Двигать детали", maxLines = 1) },
+                modifier = Modifier.weight(1f)
+            )
+        }
+
+        val sW = parseNum(sheetW, 2500.0).toFloat().takeIf { it > 0f } ?: 2500f
+        val sH = parseNum(sheetH, 1250.0).toFloat().takeIf { it > 0f } ?: 1250f
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(240.dp)
+                .height(280.dp)
                 .background(Color(0xFF181818))
+                .clipToBounds()
+                .pointerInput(isDragPartsMode) {
+                    if (!isDragPartsMode) {
+                        detectTapGestures(
+                            onDoubleTap = {
+                                zoomScale = 1f
+                                panOffset = Offset.Zero
+                            }
+                        )
+                    }
+                }
+                .pointerInput(isDragPartsMode) {
+                    if (!isDragPartsMode) {
+                        detectTransformGestures { _, pan, zoom, _ ->
+                            val newScale = (zoomScale * zoom).coerceIn(1f, 8f)
+                            zoomScale = newScale
+                            if (newScale > 1f) panOffset += pan else panOffset = Offset.Zero
+                        }
+                    }
+                }
+                .pointerInput(isDragPartsMode, zoomScale, panOffset, sW, sH) {
+                    if (isDragPartsMode) {
+                        detectDragGestures(
+                            onDragStart = { touchOffset ->
+                                val baseScale = minOf(size.width / sW, size.height / sH)
+                                val sheetX = ((touchOffset.x - panOffset.x) / zoomScale) / baseScale
+                                val sheetY = ((touchOffset.y - panOffset.y) / zoomScale) / baseScale
+
+                                val hitIdx = placedParts.indexOfLast { p ->
+                                    val rad = Math.toRadians(p.rotationAngle)
+                                    val cosA = kotlin.math.cos(rad)
+                                    val sinA = kotlin.math.sin(rad)
+                                    val mx = if (p.mirrorX) -1.0 else 1.0
+                                    val my = if (p.mirrorY) -1.0 else 1.0
+
+                                    val corners = listOf(
+                                        0.0 to 0.0,
+                                        p.part.width * mx to 0.0,
+                                        0.0 to p.part.height * my,
+                                        p.part.width * mx to p.part.height * my
+                                    ).map { (cx, cy) ->
+                                        (p.x + cx * cosA - cy * sinA) to (p.y + cx * sinA + cy * cosA)
+                                    }
+
+                                    val minX = corners.minOf { it.first } - 8.0
+                                    val maxX = corners.maxOf { it.first } + 8.0
+                                    val minY = corners.minOf { it.second } - 8.0
+                                    val maxY = corners.maxOf { it.second } + 8.0
+                                    sheetX in minX..maxX && sheetY in minY..maxY
+                                }
+                                selectedPartIndex = hitIdx
+                            },
+                            onDrag = { change, dragAmount ->
+                                change.consume()
+                                if (selectedPartIndex in placedParts.indices) {
+                                    val baseScale = minOf(size.width / sW, size.height / sH)
+                                    val dxMm = (dragAmount.x / zoomScale) / baseScale
+                                    val dyMm = (dragAmount.y / zoomScale) / baseScale
+                                    val cur = placedParts[selectedPartIndex]
+                                    val newX = (cur.x + dxMm).coerceIn(0.0, sW.toDouble())
+                                    val newY = (cur.y + dyMm).coerceIn(0.0, sH.toDouble())
+                                    placedParts = placedParts.toMutableList().apply {
+                                        this[selectedPartIndex] = cur.copy(x = newX, y = newY)
+                                    }
+                                }
+                            }
+                        )
+                    }
+                }
         ) {
-            val scale = minOf(size.width / sW, size.height / sH)
-            drawRect(
-                color = Color.Gray,
-                size = Size(sW * scale, sH * scale),
-                style = Stroke(width = 2f)
-            )
+            Canvas(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .graphicsLayer(
+                        scaleX = zoomScale,
+                        scaleY = zoomScale,
+                        translationX = panOffset.x,
+                        translationY = panOffset.y
+                    )
+            ) {
+                val scale = minOf(size.width / sW, size.height / sH)
+                drawRect(
+                    color = Color.Gray,
+                    size = Size(sW * scale, sH * scale),
+                    style = Stroke(width = 2f / zoomScale)
+                )
 
-            placedParts.forEach { placed ->
-                val rad = Math.toRadians(placed.rotationAngle)
-                val cosA = kotlin.math.cos(rad)
-                val sinA = kotlin.math.sin(rad)
-
-                fun transform(px: Double, py: Double): Offset {
-                    val rx = px * cosA - py * sinA
-                    val ry = px * sinA + py * cosA
-                    return Offset(
-                        ((placed.x + rx) * scale).toFloat(),
-                        ((placed.y + ry) * scale).toFloat()
+                val marginPx = (currentCfg.edgeMargin.toFloat() * scale)
+                if (marginPx > 0f && sW * scale > 2 * marginPx && sH * scale > 2 * marginPx) {
+                    drawRect(
+                        color = Color(0x55FF9800),
+                        topLeft = Offset(marginPx, marginPx),
+                        size = Size((sW * scale) - 2 * marginPx, (sH * scale) - 2 * marginPx),
+                        style = Stroke(width = 1.5f / zoomScale)
                     )
                 }
 
-                val partColor = if (placed.rotationAngle == 0.0) Color.Green else Color.Cyan
+                placedParts.forEachIndexed { idx, placed ->
+                    val rad = Math.toRadians(placed.rotationAngle)
+                    val cosA = kotlin.math.cos(rad)
+                    val sinA = kotlin.math.sin(rad)
+                    val mx = if (placed.mirrorX) -1.0 else 1.0
+                    val my = if (placed.mirrorY) -1.0 else 1.0
 
-                placed.part.contours.forEach { contour ->
-                    contour.entities.forEach { entity ->
-                        when (entity) {
-                            is DxfEntity.Line -> drawLine(
-                                color = partColor,
-                                start = transform(entity.start.x, entity.start.y),
-                                end = transform(entity.end.x, entity.end.y),
-                                strokeWidth = 2f
-                            )
-                            is DxfEntity.Arc -> {
-                                if (entity.isFullCircle) {
-                                    drawCircle(
-                                        color = Color.Yellow,
-                                        radius = (entity.radius * scale).toFloat(),
-                                        center = transform(entity.center.x, entity.center.y),
-                                        style = Stroke(width = 2f)
-                                    )
-                                } else {
-                                    val sweep = ((entity.endAngleDeg - entity.startAngleDeg + 360.0) % 360.0).toFloat()
-                                    val topLeft = transform(entity.center.x - entity.radius, entity.center.y - entity.radius)
-                                    val diameter = (entity.radius * 2 * scale).toFloat()
-                                    drawArc(
-                                        color = partColor,
-                                        startAngle = (entity.startAngleDeg + placed.rotationAngle).toFloat(),
-                                        sweepAngle = sweep,
-                                        useCenter = false,
-                                        topLeft = topLeft,
-                                        size = Size(diameter, diameter),
-                                        style = Stroke(width = 2f)
-                                    )
+                    fun transform(px: Double, py: Double): Offset {
+                        val sx = px * mx
+                        val sy = py * my
+                        val rx = sx * cosA - sy * sinA
+                        val ry = sx * sinA + sy * cosA
+                        return Offset(
+                            ((placed.x + rx) * scale).toFloat(),
+                            ((placed.y + ry) * scale).toFloat()
+                        )
+                    }
+
+                    val isSelected = (idx == selectedPartIndex)
+                    val partColor = when {
+                        isSelected -> Color(0xFFFF9800)
+                        placed.rotationAngle == 0.0 && !placed.mirrorX && !placed.mirrorY -> Color.Green
+                        else -> Color.Cyan
+                    }
+                    val lineStroke = ((if (isSelected) 3.5f else 2f) / zoomScale).coerceAtLeast(0.5f)
+
+                    placed.part.contours.forEach { contour ->
+                        contour.entities.forEach { entity ->
+                            when (entity) {
+                                is DxfEntity.Line -> drawLine(
+                                    color = partColor,
+                                    start = transform(entity.start.x, entity.start.y),
+                                    end = transform(entity.end.x, entity.end.y),
+                                    strokeWidth = lineStroke
+                                )
+                                is DxfEntity.Arc -> {
+                                    if (entity.isFullCircle) {
+                                        drawCircle(
+                                            color = if (isSelected) Color(0xFFFF9800) else Color.Yellow,
+                                            radius = (entity.radius * scale).toFloat(),
+                                            center = transform(entity.center.x, entity.center.y),
+                                            style = Stroke(width = lineStroke)
+                                        )
+                                    } else {
+                                        val sweep = ((entity.endAngleDeg - entity.startAngleDeg + 360.0) % 360.0).toFloat()
+                                        val topLeft = transform(entity.center.x - entity.radius, entity.center.y - entity.radius)
+                                        val diameter = (entity.radius * 2 * scale).toFloat()
+                                        drawArc(
+                                            color = partColor,
+                                            startAngle = (entity.startAngleDeg + placed.rotationAngle).toFloat(),
+                                            sweepAngle = sweep,
+                                            useCenter = false,
+                                            topLeft = topLeft,
+                                            size = Size(diameter, diameter),
+                                            style = Stroke(width = lineStroke)
+                                        )
+                                    }
                                 }
                             }
+                        }
+                    }
+                }
+            }
+
+            if (zoomScale > 1.05f) {
+                SmallFloatingActionButton(
+                    onClick = { zoomScale = 1f; panOffset = Offset.Zero },
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(8.dp)
+                ) {
+                    Text("100%", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 6.dp))
+                }
+            }
+        }
+        if (isDragPartsMode && selectedPartIndex in placedParts.indices) {
+            val sel = placedParts[selectedPartIndex]
+            var customAngleText by remember(selectedPartIndex, sel.rotationAngle) {
+                mutableStateOf(String.format(Locale.US, "%.0f", sel.rotationAngle))
+            }
+
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+            ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        text = String.format(
+                            Locale.US,
+                            "Выбрана: %s (X: %.1f, Y: %.1f | Угол: %.1f°%s%s)",
+                            sel.part.name, sel.x, sel.y, sel.rotationAngle,
+                            if (sel.mirrorX) " | Зерк.X" else "",
+                            if (sel.mirrorY) " | Зерк.Y" else ""
+                        ),
+                        style = MaterialTheme.typography.labelMedium
+                    )
+
+                    Row(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = customAngleText,
+                            onValueChange = { txt ->
+                                customAngleText = txt
+                                val deg = parseNum(txt, sel.rotationAngle) % 360.0
+                                placedParts = placedParts.toMutableList().apply {
+                                    this[selectedPartIndex] = sel.copy(rotationAngle = deg)
+                                }
+                            },
+                            label = { Text("Угол (°)") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1.1f)
+                        )
+                        FilledTonalButton(
+                            onClick = {
+                                val nextDeg = (sel.rotationAngle + 45.0) % 360.0
+                                placedParts = placedParts.toMutableList().apply {
+                                    this[selectedPartIndex] = sel.copy(rotationAngle = nextDeg)
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp)
+                        ) {
+                            Text("+45°")
+                        }
+                        FilledTonalButton(
+                            onClick = {
+                                val nextDeg = (sel.rotationAngle + 90.0) % 360.0
+                                placedParts = placedParts.toMutableList().apply {
+                                    this[selectedPartIndex] = sel.copy(rotationAngle = nextDeg)
+                                }
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp)
+                        ) {
+                            Text("+90°")
+                        }
+                    }
+
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilterChip(
+                            selected = sel.mirrorX,
+                            onClick = {
+                                val newMx = !sel.mirrorX
+                                val shiftX = if (newMx) sel.part.width else -sel.part.width
+                                placedParts = placedParts.toMutableList().apply {
+                                    this[selectedPartIndex] = sel.copy(
+                                        x = (sel.x + shiftX).coerceIn(0.0, sW.toDouble()),
+                                        mirrorX = newMx
+                                    )
+                                }
+                            },
+                            label = { Text("Зерк. X", maxLines = 1) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        FilterChip(
+                            selected = sel.mirrorY,
+                            onClick = {
+                                val newMy = !sel.mirrorY
+                                val shiftY = if (newMy) sel.part.height else -sel.part.height
+                                placedParts = placedParts.toMutableList().apply {
+                                    this[selectedPartIndex] = sel.copy(
+                                        y = (sel.y + shiftY).coerceIn(0.0, sH.toDouble()),
+                                        mirrorY = newMy
+                                    )
+                                }
+                            },
+                            label = { Text("Зерк. Y", maxLines = 1) },
+                            modifier = Modifier.weight(1f)
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                placedParts = placedParts.toMutableList().apply { removeAt(selectedPartIndex) }
+                                selectedPartIndex = -1
+                            },
+                            contentPadding = PaddingValues(horizontal = 8.dp)
+                        ) {
+                            Text("Удалить", maxLines = 1)
                         }
                     }
                 }
