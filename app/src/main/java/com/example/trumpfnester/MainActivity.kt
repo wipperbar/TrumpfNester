@@ -180,7 +180,12 @@ fun NesterScreen() {
             .verticalScroll(rememberScrollState(), enabled = !isDragPartsMode),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Text("TRUMPF TruLaser 3030 (3200 Вт)", style = MaterialTheme.typography.titleLarge)
+                Text("TRUMPF TruLaser 3030 (3200 Вт)", style = MaterialTheme.typography.titleLarge)
+        Text(
+            text = "Автор: Василий Трумпф",
+            style = MaterialTheme.typography.labelMedium,
+            color = MaterialTheme.colorScheme.secondary
+        )
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             MetalType.entries.forEach { metal ->
