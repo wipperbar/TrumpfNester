@@ -42,7 +42,9 @@ data class PlacedPart(
     val part: DxfPart,
     val x: Double,
     val y: Double,
-    val rotationAngle: Double = 0.0
+    val rotationAngle: Double = 0.0,
+    val mirrorX: Boolean = false,
+    val mirrorY: Boolean = false
 )
 
 enum class MetalType(
