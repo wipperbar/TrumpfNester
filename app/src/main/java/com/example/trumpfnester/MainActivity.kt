@@ -51,9 +51,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 }
+
 @Composable
 fun NesterScreen() {
     val context = LocalContext.current
+    var selectedTab by remember { mutableIntStateOf(0) }
+    var loadedLstFileName by remember { mutableStateOf<String?>(null) }
+
     var selectedMetal by remember { mutableStateOf(MetalType.BLACK_STEEL) }
     var sheetW by remember { mutableStateOf("2500") }
     var sheetH by remember { mutableStateOf("1250") }
@@ -123,10 +127,10 @@ fun NesterScreen() {
 
     LaunchedEffect(sheetW, sheetH, edgeMargin, partSpacing, activeNestParts) {
         selectedPartIndex = -1
-        placedParts = if (activeNestParts.isNotEmpty()) {
-            NesterEngine.nest(activeNestParts, buildConfig())
-        } else {
-            emptyList()
+        if (activeNestParts.isNotEmpty()) {
+            placedParts = NesterEngine.nest(activeNestParts, buildConfig())
+        } else if (selectedTab == 0) {
+            placedParts = emptyList()
         }
     }
 
@@ -158,7 +162,37 @@ fun NesterScreen() {
         }
     }
 
-    val dxfExporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/dxf")) { uri: Uri? ->
+    val lstOpener = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        uri?.let {
+            var realName = "program.lst"
+            context.contentResolver.query(it, null, null, null, null)?.use { cursor ->
+                val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+                if (cursor.moveToFirst() && nameIdx != -1) realName = cursor.getString(nameIdx)
+            }
+            context.contentResolver.openInputStream(it)?.use { stream ->
+                val parsed = LstParser.parse(stream, realName)
+                if (parsed.placedParts.isNotEmpty()) {
+                    selectedMetal = parsed.metalType
+                    sheetW = String.format(Locale.US, "%.0f", parsed.sheetWidth)
+                    sheetH = String.format(Locale.US, "%.0f", parsed.sheetHeight)
+                    thickness = String.format(Locale.US, "%.1f", parsed.thickness)
+                    libraryParts = parsed.parts
+                    val newQ = mutableMapOf<Int, String>(); val newS = mutableMapOf<Int, String>()
+                    parsed.parts.forEachIndexed { i, p -> newQ[i] = p.quantity.toString(); newS[i] = partSpacing }
+                    libraryQtyInputs = newQ; librarySpacingInputs = newS
+                    activeNestParts = emptyList()
+                    placedParts = parsed.placedParts
+                    loadedLstFileName = realName
+                    zoomScale = 1f; panOffset = Offset.Zero
+                    Toast.makeText(context, "Открыт .LST: ${parsed.placedParts.size} дет.", Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(context, "Детали в файле .LST не найдены", Toast.LENGTH_SHORT).show()
+                }
+            }
+        }
+    }
+
+    val dxfExporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri: Uri? ->
         uri?.let {
             generatedPartForDxf?.let { part ->
                 val dxfText = ShapeGenerator.exportToDxf(part)
@@ -168,7 +202,8 @@ fun NesterScreen() {
         }
     }
 
-    val lstSaver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("text/plain")) { uri: Uri? ->
+    // MIME-тип application/octet-stream гарантирует сохранение строго с расширением .lst без добавления .txt
+    val lstSaver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri: Uri? ->
         uri?.let {
             val progName = placedParts.firstOrNull()?.part?.name?.take(12) ?: "TRUMPF_3030"
             val lstContent = TrumpfLstGenerator.generateLst(progName, currentCfg, activeNestParts, placedParts)
@@ -176,6 +211,7 @@ fun NesterScreen() {
             Toast.makeText(context, "Файл .LST сохранен!", Toast.LENGTH_SHORT).show()
         }
     }
+
     fun getPartBoundsMm(p: PlacedPart): List<Double> {
         val rad = Math.toRadians(p.rotationAngle)
         val cosA = cos(rad); val sinA = sin(rad)
@@ -225,7 +261,6 @@ fun NesterScreen() {
             }
         }
     }
-
     @Composable
     fun SelectedPartControls() {
         if (selectedPartIndex in placedParts.indices) {
@@ -361,7 +396,6 @@ fun NesterScreen() {
                                 startSheetX in (b[0] - 12.0)..(b[2] + 12.0) && startSheetY in (b[1] - 12.0)..(b[3] + 12.0)
                             }
                         }
-
                         do {
                             val event = awaitPointerEvent()
                             val activePointers = event.changes.count { it.pressed }
@@ -571,6 +605,28 @@ fun NesterScreen() {
         Text("TRUMPF TruLaser 3030 (3200 Вт)", style = MaterialTheme.typography.titleLarge)
         Text("Автор: Василий Трумпф", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.secondary)
 
+        TabRow(selectedTabIndex = selectedTab) {
+            Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("Новый раскрой (DXF)") })
+            Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("Редактор .LST") })
+        }
+
+        if (selectedTab == 1) {
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+            ) {
+                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text(
+                        text = loadedLstFileName?.let { "Открыт файл: $it" } ?: "Откройте готовый файл .LST для редактирования раскладки",
+                        style = MaterialTheme.typography.labelMedium
+                    )
+                    Button(onClick = { lstOpener.launch("*/*") }, modifier = Modifier.fillMaxWidth()) {
+                        Text("Открыть готовый .LST")
+                    }
+                }
+            }
+        }
+
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             MetalType.entries.forEach { metal ->
                 FilterChip(
@@ -604,7 +660,6 @@ fun NesterScreen() {
             style = MaterialTheme.typography.bodySmall,
             color = MaterialTheme.colorScheme.primary
         )
-
         OutlinedButton(onClick = { showTechSettings = !showTechSettings }, modifier = Modifier.fillMaxWidth()) {
             Text(if (showTechSettings) "▲ Скрыть настройки технологии" else "▼ Настройки технологии (Врезка, Прожиг, Выпаривание)")
         }
@@ -682,7 +737,7 @@ fun NesterScreen() {
             OutlinedButton(
                 onClick = {
                     activeNestParts = emptyList(); placedParts = emptyList(); selectedPartIndex = -1
-                    zoomScale = 1f; panOffset = Offset.Zero
+                    loadedLstFileName = null; zoomScale = 1f; panOffset = Offset.Zero
                 },
                 contentPadding = PaddingValues(horizontal = 6.dp)
             ) { Text("Очистить лист", maxLines = 1) }
@@ -753,14 +808,19 @@ fun NesterScreen() {
                                         onClick = {
                                             val q = qtyStr.toIntOrNull()?.coerceAtLeast(1) ?: 1
                                             if (spcStr.isNotBlank()) partSpacing = spcStr
-                                            val existingIdx = activeNestParts.indexOfFirst { it.name == libPart.name }
-                                            activeNestParts = if (existingIdx != -1) {
-                                                activeNestParts.toMutableList().apply {
-                                                    val old = this[existingIdx]
-                                                    this[existingIdx] = old.copy(quantity = old.quantity + q)
-                                                }
+                                            if (selectedTab == 1 && placedParts.isNotEmpty()) {
+                                                val extra = NesterEngine.nest(listOf(libPart.copy(quantity = q)), buildConfig())
+                                                placedParts = placedParts + extra
                                             } else {
-                                                activeNestParts + libPart.copy(quantity = q)
+                                                val existingIdx = activeNestParts.indexOfFirst { it.name == libPart.name }
+                                                activeNestParts = if (existingIdx != -1) {
+                                                    activeNestParts.toMutableList().apply {
+                                                        val old = this[existingIdx]
+                                                        this[existingIdx] = old.copy(quantity = old.quantity + q)
+                                                    }
+                                                } else {
+                                                    activeNestParts + libPart.copy(quantity = q)
+                                                }
                                             }
                                             zoomScale = 1f; panOffset = Offset.Zero
                                         },
@@ -776,8 +836,9 @@ fun NesterScreen() {
         }
         Button(
             onClick = {
-                val defaultName = "${placedParts.firstOrNull()?.part?.name ?: "nest"}_${currentCfg.getTrumpfTechTable().take(5)}.lst"
-                lstSaver.launch(defaultName)
+                val baseName = loadedLstFileName?.substringBeforeLast(".")
+                    ?: "${placedParts.firstOrNull()?.part?.name ?: "nest"}_${currentCfg.getTrumpfTechTable().take(5)}"
+                lstSaver.launch("$baseName.lst")
             },
             enabled = placedParts.isNotEmpty(),
             modifier = Modifier.fillMaxWidth()
@@ -914,7 +975,6 @@ fun NesterScreen() {
                 ParametricShapeType.POLYGON -> ShapeGenerator.createPolygon(polySides.toIntOrNull() ?: 6, a, hd, 1)
             }
         }
-
         AlertDialog(
             onDismissRequest = { showShapeDialog = false },
             title = { Text("Конструктор детали") },
