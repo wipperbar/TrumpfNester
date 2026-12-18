@@ -5,6 +5,7 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.hypot
+import kotlin.math.roundToInt
 
 object TrumpfLstGenerator {
 
@@ -15,265 +16,366 @@ object TrumpfLstGenerator {
         placedParts: List<PlacedPart>
     ): String {
         val sb = StringBuilder()
-        val dateStr = SimpleDateFormat("dd.MM.yyyy HH:mm:ss", Locale.getDefault()).format(Date())
+        fun f2(v: Double) = String.format(Locale.US, "%.2f", v)
+        fun f3(v: Double) = String.format(Locale.US, "%.3f", v)
+
+        val dateStr = SimpleDateFormat("dd.MM.yyyy", Locale.US).format(Date())
+        val timeStr = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+        val cleanMainName = programName.replace(Regex("[^A-Za-z0-9_]"), "").take(20).ifEmpty { "TRUMPF3030" }
         val techTable = config.getTrumpfTechTable()
+        val stats = CuttingCalculator.calculate(config, placedParts)
+        val estMin = stats.estimatedMinutes.coerceAtLeast(0.01)
+        val cutLenMm = stats.totalCutLengthM * 1000.0
+        val matCode = if (config.metalType == MetalType.STAINLESS) "1.4301" else "St37-${(config.thickness * 10).roundToInt()}"
+        val isoMat = if (config.metalType == MetalType.STAINLESS) "1.4301" else "1.0038"
+        val density = if (config.metalType == MetalType.STAINLESS) 7.900 else 7.850
+
         val uniqueParts = placedParts.map { it.part }.distinctBy { it.name }
+        val partIndexMap = uniqueParts.mapIndexed { idx, p -> p.name to (101 + idx) }.toMap()
+        val subProgNameMap = uniqueParts.mapIndexed { idx, p ->
+            val shortP = p.name.replace(Regex("[^A-Za-z0-9_]"), "").take(16).ifEmpty { "PART" }
+            p.name to "SP${idx + 1}$shortP"
+        }.toMap()
 
-        val gridSol = if (parts.size == 1) NesterEngine.calculateBestGrid(parts.first(), config) else null
-        val isAutoGridUnchanged = gridSol != null &&
-                placedParts.size == gridSol.placedList.size &&
-                placedParts.zip(gridSol.placedList).all { (a, b) ->
-                    abs(a.x - b.x) < 0.01 &&
-                    abs(a.y - b.y) < 0.01 &&
-                    a.rotationAngle == b.rotationAngle &&
-                    !a.mirrorX && !a.mirrorY
+        sb.appendLine("BD")
+        sb.appendLine("SET_METRIC")
+        sb.appendLine("C")
+        sb.appendLine("BEGIN_EINRICHTEPLAN_INFO")
+        sb.appendLine("C")
+        sb.appendLine("ZA,MM,28")
+        sb.appendLine("MM,AT,1,  10,1,1,,'Maschine'                              ,,'',T")
+        sb.appendLine("MM,AT,1,  20,1,1,,'Typ'                                   ,,'',Z")
+        sb.appendLine("MM,AT,1,  30,1,1,,'Steuerung'                             ,,'',T")
+        sb.appendLine("MM,AT,1,  40,1,1,,'Variante'                              ,,'',Z")
+        sb.appendLine("MM,AT,1,  50,1,1,,'Firma'                                 ,,'',T")
+        sb.appendLine("MM,AT,1,  60,1,1,,'Programmnummer'                        ,,'',T")
+        sb.appendLine("MM,AT,1,  70,1,1,,'Bearbeiter'                            ,,'',T")
+        sb.appendLine("MM,AT,1,  80,1,1,,'Datum'                                 ,,'',T")
+        sb.appendLine("MM,AT,1,  90,1,1,,'Auftragsname'                          ,,'',T")
+        sb.appendLine("MM,AT,1, 100,1,1,,'Anzahl der Programmdurchlaeufe'        ,,'',Z")
+        sb.appendLine("MM,AT,1, 110,1,1,,'Tafelname'                             ,,'',T")
+        sb.appendLine("MM,AT,1, 120,1,1,,'Speicherbedarf'                        ,,'',Z")
+        sb.appendLine("MM,AT,1, 130,1,1,,'Material-ID'                           ,,'',T")
+        sb.appendLine("MM,AT,1, 140,1,1,,'Tafelgewicht'                          ,,'kg',Z")
+        sb.appendLine("MM,AT,1, 150,1,1,,'Maschinenzeit'                         ,,'min',Z")
+        sb.appendLine("MM,AT,1, 160,1,1,,'Bemerkung'                             ,,'',T")
+        sb.appendLine("MM,AT,1, 170,1,1,,'Flag Automatisiert'                    ,,'Bool',Z")
+        sb.appendLine("MM,AT,1, 180,1,1,,'Flag ToPsxxx-Programm'                 ,,'Bool',Z")
+        sb.appendLine("MM,AT,1, 190,1,1,,'Einrichteplanfilename'                 ,,'',T")
+        sb.appendLine("MM,AT,1, 200,1,1,,'Lagergutbezeichnung'                   ,,'',T")
+        sb.appendLine("MM,AT,1, 210,1,1,,'Palettierungsflag'                     ,,'Bool',Z")
+        sb.appendLine("MM,AT,1, 220,1,1,,'Palettierungmodus'                     ,,'',Z")
+        sb.appendLine("MM,AT,1, 230,1,1,,'Palette putzen'                        ,,'Bool',Z")
+        sb.appendLine("MM,AT,1, 240,1,1,,'Sauger putzen'                         ,,'Bool',Z")
+        sb.appendLine("MM,AT,1, 250,1,1,,'SystemPalletType'                      ,,'',T")
+        sb.appendLine("MM,AT,1, 260,1,1,,'Bearbeitungszeit PierceLine'           ,,'min',Z")
+        sb.appendLine("MM,AT,1, 270,1,1,,'Schneidlaenge'                          ,,'mm',Z")
+        sb.appendLine("MM,AT,1, 280,1,1,,'viewer name machine'                   ,,'',T")
+        sb.appendLine("C")
+        sb.appendLine("ZA,DA,1")
+        sb.appendLine("DA,'L20',1,'Sin 840D',1,'Vasiliy Trumpf','$cleanMainName','Vasiliy Trumpf','$dateStr',' ',")
+        sb.appendLine("*  1,'C:\\dh\\topsmanu.dir\\$cleanMainName.lst',15000,'$matCode',")
+        sb.appendLine("*  ${f2(stats.sheetWeightKg)},${f2(estMin)},'  ',0,1,'','',0,1,1,1,'',${f2(estMin)},${f2(cutLenMm)},")
+        sb.appendLine("*  'TruLaser 3030 (L20)'")
+        sb.appendLine("C")
+        sb.appendLine("ENDE_EINRICHTEPLAN_INFO")
+        sb.appendLine("C")
+        sb.appendLine("BEGIN_SHEET_TECH")
+        sb.appendLine("C")
+        sb.appendLine("ZA,MM,14")
+        sb.appendLine("MM,AT,1,  10,1,1,,'Tabellenidentifikator'                 ,,'',T")
+        sb.appendLine("MM,AT,1,  20,1,1,,'Blechmass X'                           ,,'mm',Z")
+        sb.appendLine("MM,AT,1,  30,1,1,,'Blechmass Y'                           ,,'mm',Z")
+        sb.appendLine("MM,AT,1,  40,1,1,,'Blechmass Z'                           ,,'mm',Z")
+        sb.appendLine("MM,AT,1, 200,1,1,,'TRUMPF-Kennung'                        ,,'',Z")
+        sb.appendLine("MM,AT,1, 220,1,1,,'Blechmass X real'                      ,,'mm',Z")
+        sb.appendLine("MM,AT,1, 230,1,1,,'Blechmass Y real'                      ,,'mm',Z")
+        sb.appendLine("MM,AT,1, 240,1,1,,'Materialkennung'                       ,,'',T")
+        sb.appendLine("MM,AT,1, 260,1,1,,'Werkstoffdichte'                       ,,'kg/dm3',Z")
+        sb.appendLine("MM,AT,1, 280,1,1,,'Dynamikstufe'                          ,,'',Z")
+        sb.appendLine("MM,AT,1, 290,1,1,,'Werkstoffkennung'                      ,,'',T")
+        sb.appendLine("MM,AT,1, 370,1,1,,'AdvancedEvaporateSwitch'               ,,'',Z")
+        sb.appendLine("MM,AT,1, 380,1,1,,'AdvancedEvaporateCircleRadius'         ,,'mm',Z")
+        sb.appendLine("MM,AT,1, 390,1,1,,'Surface Optical Reflection Property'   ,,'',Z")
+        sb.appendLine("C")
+        sb.appendLine("ZA,DA,1")
+        sb.appendLine("DA,'SHT-1',${f2(config.sheetWidth)},${f2(config.sheetHeight)},${f2(config.thickness)},1,${f2(config.sheetWidth)},${f2(config.sheetHeight)},'$matCode',${f3(density)},0.0,")
+        sb.appendLine("*  '$isoMat',${if (config.filmEvaporation) 1 else 0},0.00,2")
+        sb.appendLine("C")
+        sb.appendLine("ENDE_SHEET_TECH")
+        sb.appendLine("C")
+        sb.appendLine("BEGIN_MACHINE_LOAD_DATA")
+        sb.appendLine("C")
+        sb.appendLine("ZA,MM,9")
+        sb.appendLine("MM,AT,1,  10,1,1,,'Load Name'                             ,,'',T")
+        sb.appendLine("MM,AT,1,  50,1,1,,'Loading Type'                          ,,'',Z")
+        sb.appendLine("MM,AT,1,  60,1,1,,'Calibration Active'                    ,,'Bool',Z")
+        sb.appendLine("MM,AT,1, 100,1,1,,'Pallet Changer Type'                   ,,'',Z")
+        sb.appendLine("MM,AT,1, 110,1,1,,'Sheet Stop'                            ,,'',Z")
+        sb.appendLine("MM,AT,1, 120,1,1,,'Measure Sheet Position'                ,,'',Z")
+        sb.appendLine("MM,AT,1, 130,1,1,,'Measuring Range X'                     ,,'mm',Z")
+        sb.appendLine("MM,AT,1, 140,1,1,,'Measuring Range Y'                     ,,'mm',Z")
+        sb.appendLine("MM,AT,1, 150,1,1,,'Measuring Corner'                      ,,'',Z")
+        sb.appendLine("C")
+        sb.appendLine("ZA,DA,1")
+        sb.appendLine("DA,'SHL-1',1,1,1,1,${if (config.sheetMeasure) 1 else 0},50.00,50.00,1")
+        sb.appendLine("C")
+        sb.appendLine("ENDE_MACHINE_LOAD_DATA")
+        sb.appendLine("C")
+        sb.appendLine("BEGIN_LTT_CALLS")
+        sb.appendLine("C")
+        sb.appendLine("ZA,MM,1")
+        sb.appendLine("MM,AT,1,  10,1,1,,'Tabellenidentifikator'            ,,'',T")
+        sb.appendLine("C")
+        sb.appendLine("ZA,DA,1")
+        sb.appendLine("DA,'$techTable'")
+        sb.appendLine("C")
+        sb.appendLine("ENDE_LTT_CALLS")
+        sb.appendLine("C")
+        sb.appendLine("BEGIN_PARTS_IN_PROGRAM")
+        sb.appendLine("C")
+        sb.appendLine("ZA,MM,23")
+        sb.appendLine("MM,AT,1,  10,1,1,,'Hauptprogrammname'                     ,,'',T")
+        sb.appendLine("MM,AT,1,  20,1,1,,'reserviert'                            ,,'',T")
+        sb.appendLine("MM,AT,1,  30,1,1,,'Teil-Identnummer'                      ,,'',T")
+        sb.appendLine("MM,AT,1,  40,1,1,,'reserviert'                            ,,'',Z")
+        sb.appendLine("MM,AT,1,  50,1,1,,'Geometriefilename'                     ,,'',T")
+        sb.appendLine("MM,AT,1,  60,1,1,,'Anzahl'                                ,,'',Z")
+        sb.appendLine("MM,AT,1,  70,1,1,,'Geometriefilename (einf.Darstl)'       ,,'',T")
+        sb.appendLine("MM,AT,1,  80,1,1,,'Bearbeitungszeit'                      ,,'min',Z")
+        sb.appendLine("MM,AT,1,  90,1,1,,'Flaeche'                               ,,'mm2',Z")
+        sb.appendLine("MM,AT,1, 100,1,1,,'ToPs-Zeichnungskunde'                  ,,'',T")
+        sb.appendLine("MM,AT,1, 110,1,1,,'ToPs-Teile-Nummerierung'               ,,'',T")
+        sb.appendLine("MM,AT,1, 120,1,1,,'ToPs-Zeichnungsname'                   ,,'',T")
+        sb.appendLine("MM,AT,1, 130,1,1,,'Abmessung X'                           ,,'mm',Z")
+        sb.appendLine("MM,AT,1, 140,1,1,,'Abmessung Y'                           ,,'mm',Z")
+        sb.appendLine("MM,AT,1, 170,1,1,,'Verbuchungsteil'                       ,,'Bool',Z")
+        sb.appendLine("MM,AT,1, 180,1,1,,'Offset X (Urspr. zu Schwerpkt.)'       ,,'mm',Z")
+        sb.appendLine("MM,AT,1, 190,1,1,,'Offset Y (Urspr. zu Schwerpkt.)'       ,,'mm',Z")
+        sb.appendLine("MM,AT,1, 200,1,1,,'Bearbeitungszeit PierceLine'           ,,'min',Z")
+        sb.appendLine("MM,AT,1, 210,1,1,,'Schneidlaenge'                          ,,'mm',Z")
+        sb.appendLine("MM,AT,1, 240,1,1,,'Part Type Index'                       ,,'',Z")
+        sb.appendLine("MM,AT,1, 250,1,1,,'AmountMirroredParts'                   ,,'',Z")
+        sb.appendLine("MM,AT,1, 260,1,1,,'Part Angle In File'                    ,,'deg',Z")
+        sb.appendLine("MM,AT,1, 500,1,1,,'TRUMPF-Kennung'                        ,,'',Z")
+        sb.appendLine("C")
+        sb.appendLine("ZA,DA,${uniqueParts.size}")
+        uniqueParts.forEach { uPart ->
+            val pIdx = partIndexMap[uPart.name] ?: 101
+            val cnt = placedParts.count { it.part.name == uPart.name }
+            val area = uPart.width * uPart.height
+            val perim = (uPart.width + uPart.height) * 2.0
+            sb.appendLine("DA,'$cleanMainName','0','',0,'${uPart.name}.gmt',$cnt,'${uPart.name}',0.10,${f2(area)},'','$pIdx','',${f3(uPart.width)},${f3(uPart.height)},1,${f3(uPart.width / 2.0)},${f3(uPart.height / 2.0)},0.10,${f2(perim)},$pIdx,0,0.00,1")
+        }
+        sb.appendLine("C")
+        sb.appendLine("ENDE_PARTS_IN_PROGRAM")
+        sb.appendLine("C")
+        sb.appendLine("BEGIN_PARTS_IN_PROGRAM_POS")
+        sb.appendLine("C")
+        sb.appendLine("ZA,MM,19")
+        sb.appendLine("MM,AT,1,  10,1,1,,'laufende Nummer gefertigtes Teil'      ,,'',Z")
+        sb.appendLine("MM,AT,1,  20,1,1,,'Hauptprogrammname'                     ,,'',T")
+        sb.appendLine("MM,AT,1,  30,1,1,,'Teil-Identnummer'                      ,,'',T")
+        sb.appendLine("MM,AT,1,  60,1,1,,'Position X-Koordinate'                 ,,'mm',Z")
+        sb.appendLine("MM,AT,1,  70,1,1,,'Position Y-Koordinate'                 ,,'mm',Z")
+        sb.appendLine("MM,AT,1,  80,1,1,,'Abmessung in X'                        ,,'mm',Z")
+        sb.appendLine("MM,AT,1,  90,1,1,,'Abmessung in Y'                        ,,'mm',Z")
+        sb.appendLine("MM,AT,1, 100,1,1,,'Winkellage'                            ,,'deg',Z")
+        sb.appendLine("MM,AT,1, 150,1,1,,'X-Koordinate Schwerpunkt'              ,,'mm',Z")
+        sb.appendLine("MM,AT,1, 160,1,1,,'Y-Koordinate Schwerpunkt'              ,,'mm',Z")
+        sb.appendLine("MM,AT,1, 190,1,1,,'Entnahmenummer'                        ,,'',Z")
+        sb.appendLine("MM,AT,1, 200,1,1,,'Referenzteil'                          ,,'',Z")
+        sb.appendLine("MM,AT,1, 210,1,1,,'Name der PartUnloadData-Tabelle'       ,,'',T")
+        sb.appendLine("MM,AT,1, 220,1,1,,'Name der PartPalettData-Tabelle'       ,,'',T")
+        sb.appendLine("MM,AT,1, 240,1,1,,'Klassifizierung'                       ,,'',Z")
+        sb.appendLine("MM,AT,1, 250,1,1,,'reserviert'                            ,,'',T")
+        sb.appendLine("MM,AT,1, 320,1,1,,'Part Type Index'                       ,,'',Z")
+        sb.appendLine("MM,AT,1, 330,1,1,,'Mirrored At Y'                         ,,'Bool',Z")
+        sb.appendLine("MM,AT,1, 500,1,1,,'TRUMPF-Kennung'                        ,,'',Z")
+        sb.appendLine("C")
+        sb.appendLine("ZA,DA,${placedParts.size}")
+        placedParts.forEachIndexed { idx, p ->
+            val pIdx = partIndexMap[p.part.name] ?: 101
+            val trumpfY = (config.sheetHeight - p.y - p.part.height).coerceAtLeast(0.0)
+            sb.appendLine("DA,${idx + 1},'$cleanMainName','',${f2(p.x)},${f2(trumpfY)},${f2(p.part.width)},${f2(p.part.height)},${f2(p.rotationAngle)},${f2(p.x + p.part.width / 2.0)},${f2(trumpfY + p.part.height / 2.0)},0,0,'','',1,'$pIdx',$pIdx,${if (p.mirrorY) 1 else 0},1")
+        }
+        sb.appendLine("C")
+        sb.appendLine("ENDE_PARTS_IN_PROGRAM_POS")
+        sb.appendLine("C")
+        sb.appendLine("BEGIN_MICROJOINT")
+        sb.appendLine("C")
+        sb.appendLine("ZA,MM,12")
+        sb.appendLine("MM,AT,1,  10,1,1,,'Tabellenidentifikator'                 ,,'',T")
+        sb.appendLine("MM,AT,1, 100,1,1,,'programmierte Microjoints aktiv'       ,,'Bool',Z")
+        sb.appendLine("MM,AT,1, 110,1,1,,'automatische Microjoints aktiv'        ,,'Bool',Z")
+        sb.appendLine("MM,AT,1, 120,1,1,,'Microjointbreite kleine Kontur'        ,,'mm',Z")
+        sb.appendLine("MM,AT,1, 130,1,1,,'Microjointbreite mittlere Kontur'      ,,'mm',Z")
+        sb.appendLine("MM,AT,1, 140,1,1,,'Microjointbreite grosse Kontur'        ,,'mm',Z")
+        sb.appendLine("MM,AT,1, 150,1,1,,'Konturausdehn. min X auto. MJ'         ,,'mm',Z")
+        sb.appendLine("MM,AT,1, 160,1,1,,'Konturausdehn. max X autom. MJ'        ,,'mm',Z")
+        sb.appendLine("MM,AT,1, 170,1,1,,'Konturausdehn. min Y autom. MJ'        ,,'mm',Z")
+        sb.appendLine("MM,AT,1, 180,1,1,,'Konturausdehn. max Y autom. MJ'        ,,'mm',Z")
+        sb.appendLine("MM,AT,1, 190,1,1,,'Einstechart nach Microjoint'           ,,'',Z")
+        sb.appendLine("MM,AT,1, 500,1,1,,'TRUMPF-Kennung'                        ,,'',Z")
+        sb.appendLine("C")
+        sb.appendLine("ZA,DA,1")
+        sb.appendLine("DA,'MIJO-1',${if (config.useMicrojoints) 1 else 0},0,0.40,0.40,0.40,-1.00,-1.00,-1.00,-1.00,11,1")
+        sb.appendLine("C")
+        sb.appendLine("ENDE_MICROJOINT")
+        sb.appendLine("C")
+        sb.appendLine("BEGIN_PROGRAMM")
+        sb.appendLine("C")
+        sb.appendLine("ZA,MM,7")
+        sb.appendLine("MM,AT,1,  10,1,1,,'Programmnummer'                        ,,'',T")
+        sb.appendLine("MM,AT,1,  20,1,1,,'Programmtyp'                           ,,'',T")
+        sb.appendLine("MM,AT,1,  30,1,1,,'Bemerkung'                             ,,'',T")
+        sb.appendLine("MM,AT,1,  40,1,1,,'Bearbeitungszeit'                      ,,'min',Z")
+        sb.appendLine("MM,AT,1,  50,1,1,,'Dateityp'                              ,,'',T")
+        sb.appendLine("MM,AT,1,  60,1,1,,'IncreasingRecordNumberFlag'            ,,'Bool',Z")
+        sb.appendLine("MM,AT,1,  70,1,1,,'PartTypeIndex'                         ,,'',Z")
+        sb.appendLine("C")
+        sb.appendLine("ZA,DA,${uniqueParts.size + 1}")
+
+        uniqueParts.forEach { uPart ->
+            val subName = subProgNameMap[uPart.name] ?: "SP1PART"
+            val pIdx = partIndexMap[uPart.name] ?: 101
+            sb.appendLine("DA,'$subName','UP','',0.10,'LST',1,0")
+            sb.appendLine("START_TEXT")
+            var n = 10
+            fun nextN(): String { val cur = "N$n"; n += 10; return cur }
+
+            sb.appendLine("${nextN()} MSG(\"SUBPROGRAM,$subName\")")
+            sb.appendLine("${nextN()}G91")
+            sb.appendLine("${nextN()};(PART_ID:$pIdx)")
+            sb.appendLine("${nextN()}TC_POS_LEVEL(${String.format(Locale.US, "%.1f", config.posLevel)})")
+
+            val sortedContours = uPart.contours.sortedByDescending { it.isHole }
+            var curX = 0.0
+            var curY = 0.0
+
+            sortedContours.forEachIndexed { cIdx, contour ->
+                if (contour.entities.isEmpty()) return@forEachIndexed
+                val isHole = contour.isHole
+                val leadLen = if (isHole) config.holeLeadInLength else config.outerLeadInLength
+                val firstEnt = contour.entities.first()
+                val startPt = firstEnt.start
+                val piercePt = computePiercePoint(contour, startPt, leadLen, isHole)
+                val dxMove = piercePt.x - curX
+                val dyMove = piercePt.y - curY
+
+                sb.appendLine("${nextN()};(CONTOUR:${cIdx + 1})")
+                if (abs(dxMove) > 0.001 || abs(dyMove) > 0.001) {
+                    sb.appendLine("${nextN()}G00X${f3(dxMove)}Y${f3(dyMove)}")
                 }
-        val isFullGrid = isAutoGridUnchanged &&
-                gridSol != null &&
-                gridSol.placedList.size == gridSol.cols * gridSol.rows &&
-                gridSol.placedList.isNotEmpty()
+                curX = piercePt.x
+                curY = piercePt.y
 
-        sb.appendLine("N10 DEF REAL AF ;AF=ACTUAL FEED")
-        sb.appendLine("N20 MSG(\"PROGRAM,$programName\")")
-        sb.appendLine("N30 MSG(\"TRUTOPS LASER V17.04 - TruLaser 3030 (L20) - SIEMENS\")")
-        sb.appendLine("N40 MSG(\"SHEET ${fmt2(config.thickness)} X ${fmt2(config.sheetWidth)} X ${fmt2(config.sheetHeight)} \")")
-        sb.appendLine("N50 ;(DATE: $dateStr)")
-        sb.appendLine("N60 G71")
-        if (isFullGrid) sb.appendLine("N65 G90")
-        sb.appendLine("N70 F141000")
-        if (config.useMicrojoints) sb.appendLine("N80 TC_MICROJOINT(\"MIJO-1\")")
-        if (config.prePierceAll) sb.appendLine("N90 TC_PCS_PIERCE")
-        sb.appendLine("N100 ;(TRANSFERNAME: $programName.LST PROGRAMME RUNS: 1)")
-        sb.appendLine("N110 ;(SHEET: L20 ($techTable))")
-        sb.appendLine("N140 TC_POS_LEVEL(${fmt1(config.posLevel)})")
-        if (config.sheetMeasure) sb.appendLine("N150 TC_SHEET_TECH(\"SHT-1\") ;BLECHLAGE")
-        if (config.autoLoadSheet) sb.appendLine("N160 TC_SHEET_LOAD(\"SHL-1\")")
+                val speedFlag = if (config.sprintLineCut) 110 else 100
+                val comment = if (config.sprintLineCut) ";SprintLine" else ""
+                sb.appendLine("${nextN()}TC_LASER_ON(9,\"$techTable\",${config.pierceMode.code},$speedFlag)$comment")
 
-        if (isFullGrid && gridSol != null) {
-            val subProgName = "SP1${gridSol.part.name.take(14)}"
-            sb.appendLine("DEF INT COL, ROW")
-            sb.appendLine("N170 GOTOF ENTRY_LASER")
-            sb.appendLine("N180 ENTRY_LASER:")
-            sb.appendLine("FOR ROW = 0 TO ${gridSol.rows - 1}")
-            sb.appendLine("  FOR COL = 0 TO ${gridSol.cols - 1}")
-            sb.appendLine("    TRANS X=(${fmt3(gridSol.startX)} + COL * ${fmt3(gridSol.stepX)}) Y=(${fmt3(gridSol.startY)} + ROW * ${fmt3(gridSol.stepY)})")
-            sb.appendLine("    N190 G00 X0 Y0")
-            if (gridSol.rotationAngle != 0.0) {
-                sb.appendLine("    N200 ROT RPL=${fmt2(gridSol.rotationAngle)}")
+                val dxLead = startPt.x - curX
+                val dyLead = startPt.y - curY
+                if (abs(dxLead) > 0.001 || abs(dyLead) > 0.001) {
+                    sb.appendLine("${nextN()}G01X${f3(dxLead)}Y${f3(dyLead)}")
+                    curX = startPt.x
+                    curY = startPt.y
+                }
+
+                contour.entities.forEach { entity ->
+                    when (entity) {
+                        is DxfEntity.Line -> {
+                            val dx = entity.end.x - curX
+                            val dy = entity.end.y - curY
+                            if (abs(dx) > 0.001 || abs(dy) > 0.001) {
+                                sb.appendLine("${nextN()}G01X${f3(dx)}Y${f3(dy)}")
+                                curX = entity.end.x
+                                curY = entity.end.y
+                            }
+                        }
+                        is DxfEntity.Arc -> {
+                            val dx = entity.end.x - curX
+                            val dy = entity.end.y - curY
+                            val iOff = entity.center.x - curX
+                            val jOff = entity.center.y - curY
+                            sb.appendLine("${nextN()}G03X${f3(dx)}Y${f3(dy)}I${f3(iOff)}J${f3(jOff)}")
+                            curX = entity.end.x
+                            curY = entity.end.y
+                        }
+                    }
+                }
+                sb.appendLine("${nextN()}TC_LASER_OFF(${config.transitionMode.code});${config.transitionMode.comment}")
             }
-            sb.appendLine("    N210 $subProgName")
-            if (gridSol.rotationAngle != 0.0) {
-                sb.appendLine("    N220 ROT")
+
+            if (abs(curX) > 0.001 || abs(curY) > 0.001) {
+                sb.appendLine("${nextN()}G00X${f3(-curX)}Y${f3(-curY)}")
             }
-            sb.appendLine("    N230 TC_PART_END(1)")
-            sb.appendLine("  ENDFOR")
-            sb.appendLine("ENDFOR")
-            sb.appendLine("TRANS")
-            sb.appendLine("N240 TC_LASER_OFF(2)")
-            sb.appendLine("N250 TC_PART_END(-1)")
-            sb.appendLine("N260 M30")
-            sb.appendLine("N270")
-        } else {
-            var lineNum = 170
-            fun nextN(): String { val n = "N$lineNum"; lineNum += 10; return n }
-
-            sb.appendLine("${nextN()} GOTOF ENTRY_LASER")
-            val instanceCounters = mutableMapOf<String, Int>()
-
-            placedParts.forEachIndexed { index, placed ->
-                val partIdx = uniqueParts.indexOfFirst { it.name == placed.part.name }
-                val subProgName = "SP${partIdx + 1}${placed.part.name.take(14)}"
-                val count = (instanceCounters[subProgName] ?: 0) + 1
-                instanceCounters[subProgName] = count
-
-                if (index == 0) sb.appendLine("${nextN()}ENTRY_LASER:")
-                else sb.appendLine("${nextN()};ENTRY_LASER:")
-
-                sb.appendLine("${nextN()};(PART: ${partIdx + 1} INSTANCE: $count)")
-                sb.appendLine("${nextN()}X${fmt3(placed.x)}Y${fmt3(placed.y)}")
-
-                val hasMirror = placed.mirrorX || placed.mirrorY
-                if (placed.mirrorX && placed.mirrorY) {
-                    sb.appendLine("${nextN()}MIRROR X0 Y0")
-                } else if (placed.mirrorX) {
-                    sb.appendLine("${nextN()}MIRROR X0")
-                } else if (placed.mirrorY) {
-                    sb.appendLine("${nextN()}MIRROR Y0")
-                }
-
-                if (placed.rotationAngle != 0.0) {
-                    sb.appendLine("${nextN()}ROT RPL=${fmt2(placed.rotationAngle)}")
-                }
-
-                sb.appendLine("${nextN()}$subProgName")
-
-                if (placed.rotationAngle != 0.0) {
-                    sb.appendLine("${nextN()}ROT")
-                }
-                if (hasMirror) {
-                    sb.appendLine("${nextN()}MIRROR")
-                }
-
-                sb.appendLine("${nextN()}TC_PART_END($count)")
-            }
-
-            sb.appendLine("${nextN()}TC_LASER_OFF(2)")
-            sb.appendLine("${nextN()}TC_PART_END(-1)")
-            sb.appendLine("${nextN()}M30")
-            sb.appendLine(nextN())
+            sb.appendLine("${nextN()}G01")
+            sb.appendLine("${nextN()}G90")
+            sb.appendLine("${nextN()}M17")
+            sb.appendLine("${nextN()}M02")
+            sb.appendLine("STOP_TEXT")
         }
 
-        uniqueParts.forEachIndexed { index, part ->
-            val subProgName = "SP${index + 1}${part.name.take(14)}"
-            sb.appendLine("")
-            generateSubprogram(sb, subProgName, index + 1, part, config, techTable)
+        sb.appendLine("DA,'$cleanMainName','HP','',${f2(estMin)},'LST',1,0")
+        sb.appendLine("START_TEXT")
+        var hn = 10
+        fun nextHN(): String { val cur = "N$hn"; hn += 10; return cur }
+
+        sb.appendLine("${nextHN()} MSG(\"MAIN_PROGRAM,$cleanMainName\")")
+        sb.appendLine("${nextHN()} MSG(\"AUTHOR: VASILIY TRUMPF - TRULASER 3030\")")
+        sb.appendLine("${nextHN()} MSG(\"SHEET ${f2(config.thickness)} X ${f2(config.sheetWidth)} X ${f2(config.sheetHeight)} \")")
+        sb.appendLine("${nextHN()};(DATE: $dateStr TIME: $timeStr)")
+        sb.appendLine("${nextHN()}G71")
+        sb.appendLine("${nextHN()}F141000")
+        if (config.useMicrojoints) sb.appendLine("${nextHN()}TC_MICROJOINT(\"MIJO-1\")")
+        if (config.prePierceAll) sb.appendLine("${nextHN()}TC_PCS_PIERCE")
+        sb.appendLine("${nextHN()}TC_POS_LEVEL(${String.format(Locale.US, "%.1f", config.posLevel)})")
+        sb.appendLine("${nextHN()}TC_SHEET_TECH(\"SHT-1\");BLECHLAGE")
+        if (config.autoLoadSheet) sb.appendLine("${nextHN()}TC_SHEET_LOAD(\"SHL-1\")")
+        sb.appendLine("${nextHN()};GOTOF ENTRY_LASER")
+
+        placedParts.forEachIndexed { idx, placed ->
+            val subName = subProgNameMap[placed.part.name] ?: "SP1PART"
+            val pIdx = partIndexMap[placed.part.name] ?: 101
+            val trumpfY = (config.sheetHeight - placed.y - placed.part.height).coerceAtLeast(0.0)
+
+            sb.appendLine("${nextHN()};ENTRY_LASER:")
+            sb.appendLine("${nextHN()};(PART_ID:$pIdx INSTANCE:${idx + 1})")
+            sb.appendLine("${nextHN()}X${f3(placed.x)}Y${f3(trumpfY)}")
+            if (placed.mirrorX) sb.appendLine("${nextHN()}MIRROR X")
+            if (placed.mirrorY) sb.appendLine("${nextHN()}MIRROR Y")
+            if (placed.rotationAngle != 0.0) sb.appendLine("${nextHN()}ROT RPL=${f2(placed.rotationAngle)}")
+            sb.appendLine("${nextHN()}$subName")
+            if (placed.rotationAngle != 0.0) sb.appendLine("${nextHN()}ROT")
+            if (placed.mirrorX || placed.mirrorY) sb.appendLine("${nextHN()}MIRROR")
+            sb.appendLine("${nextHN()}TC_PART_END(${idx + 1})")
         }
 
+        sb.appendLine("${nextHN()}TC_LASER_OFF(2)")
+        sb.appendLine("${nextHN()}TC_PART_END(-1)")
+        sb.appendLine("${nextHN()}M30")
+        sb.appendLine("STOP_TEXT")
+        sb.appendLine("C")
+        sb.appendLine("ENDE_PROGRAMM")
+        sb.appendLine("C")
+        sb.appendLine("ED")
         return sb.toString()
     }
-    private fun generateSubprogram(
-        sb: StringBuilder,
-        subProgName: String,
-        partIndex: Int,
-        part: DxfPart,
-        config: SheetConfig,
-        techTable: String
-    ) {
-        sb.appendLine(";%_N_${subProgName}_SPF")
-        var subN = 10
-        fun nextSubN(): String { val n = "N$subN"; subN += 10; return n }
 
-        val cutCode = if (config.sprintLineCut) 110 else 100
-        val cutComment = if (config.sprintLineCut) "SprintLine" else "LTT2"
-        val pierceVal = config.pierceMode.code
-
-        sb.appendLine("${nextSubN()} DEF REAL AF ;AF=ACTUAL FEED")
-        sb.appendLine("${nextSubN()} MSG(\"SUBPROGRAM,$subProgName\")")
-        sb.appendLine("${nextSubN()}G91")
-        sb.appendLine("${nextSubN()};(PART NUMBER:$partIndex)")
-        sb.appendLine("${nextSubN()}TC_POS_LEVEL(${fmt1(config.posLevel)})")
-
-        var curX = 0.0
-        var curY = 0.0
-
-        part.contours.forEachIndexed { cIdx, contour ->
-            val firstEntity = contour.entities.firstOrNull() ?: return@forEachIndexed
-            val isLastContour = (cIdx == part.contours.lastIndex)
-            sb.appendLine("${nextSubN()};(CONTOUR:${cIdx + 1})")
-
-            if (firstEntity is DxfEntity.Arc && firstEntity.isFullCircle) {
-                val pierceX = firstEntity.center.x
-                val pierceY = firstEntity.center.y
-                val leadDx = firstEntity.radius
-                val moveX = pierceX - curX
-                val moveY = pierceY - curY
-
-                if (cIdx == 0) sb.appendLine("${nextSubN()}G00X${fmt3(moveX)}Y${fmt3(moveY)}")
-                else sb.appendLine("${nextSubN()}G01X${fmt3(moveX)}Y${fmt3(moveY)}")
-
-                sb.appendLine("${nextSubN()}TC_LASER_ON(9,\"$techTable\",$pierceVal,110) ;SprintLine")
-                if (config.kerfCorrection) {
-                    sb.appendLine("${nextSubN()}TC_LASERCORR_ON(T_LEFT)")
-                }
-                sb.appendLine("${nextSubN()}X${fmt3(leadDx)}Y0.000")
-                sb.appendLine("${nextSubN()}TC_LASER_ON(11,\"$techTable\",0,$cutCode) ;$cutComment")
-                sb.appendLine("${nextSubN()}G03I${fmt3(-firstEntity.radius)}")
-
-                curX = pierceX + leadDx
-                curY = pierceY
-            } else {
-                val orientedEntities = ensureContourDirection(contour.entities, clockwise = !contour.isHole)
-                val startPt = orientedEntities.first().start
-                val firstSeg = orientedEntities.first()
-                val segDx = firstSeg.end.x - firstSeg.start.x
-                val segDy = firstSeg.end.y - firstSeg.start.y
-                val len = hypot(segDx, segDy).takeIf { it > 0 } ?: 1.0
-
-                val leadInLen = if (contour.isHole) {
-                    minOf(config.holeLeadInLength, len * 0.45)
-                } else {
-                    config.outerLeadInLength
-                }
-
-                val leadDx = -(segDy / len) * leadInLen
-                val leadDy = (segDx / len) * leadInLen
-                val pierceX = startPt.x + leadDx
-                val pierceY = startPt.y + leadDy
-
-                val moveX = pierceX - curX
-                val moveY = pierceY - curY
-
-                if (cIdx == 0) sb.appendLine("${nextSubN()}G00X${fmt3(moveX)}Y${fmt3(moveY)}")
-                else sb.appendLine("${nextSubN()}G01X${fmt3(moveX)}Y${fmt3(moveY)}")
-
-                if (config.filmEvaporation) {
-                    sb.appendLine("${nextSubN()}TC_LASER_ON(11,\"$techTable\",0,400) ;ABDAMPFEN_SprintLine")
-                    sb.appendLine("${nextSubN()}X${fmt3(-leadDx)}Y${fmt3(-leadDy)}")
-                    writeEntities(sb, orientedEntities, ::nextSubN)
-                    sb.appendLine("${nextSubN()}TC_LASER_OFF(3) ;ABDAMPFEN-ENDE_SprintLine")
-                    sb.appendLine("${nextSubN()}X${fmt3(leadDx)}Y${fmt3(leadDy)}")
-                }
-
-                sb.appendLine("${nextSubN()}TC_LASER_ON(9,\"$techTable\",$pierceVal,110) ;SprintLine")
-                if (config.kerfCorrection) {
-                    sb.appendLine("${nextSubN()}TC_LASERCORR_ON(T_LEFT)")
-                }
-
-                if (config.arcLeadIn) {
-                    sb.appendLine("${nextSubN()}G02X${fmt3(-leadDx)}Y${fmt3(-leadDy)}I${fmt3(-leadDx * 0.5)}J${fmt3(-leadDy * 0.5)}")
-                } else {
-                    sb.appendLine("${nextSubN()}X${fmt3(-leadDx)}Y${fmt3(-leadDy)}")
-                }
-
-                sb.appendLine("${nextSubN()}TC_LASER_ON(11,\"$techTable\",0,$cutCode) ;$cutComment")
-                writeEntities(sb, orientedEntities, ::nextSubN)
-
-                curX = orientedEntities.last().end.x
-                curY = orientedEntities.last().end.y
-            }
-
-            if (isLastContour) {
-                sb.appendLine("${nextSubN()}TC_LASER_OFF(3) ;SprintLine_ENDE")
-            } else {
-                sb.appendLine("${nextSubN()}TC_LASER_OFF(${config.transitionMode.code}) ;${config.transitionMode.comment}")
-            }
+    private fun computePiercePoint(contour: DxfContour, startPt: Point2D, leadLen: Double, isHole: Boolean): Point2D {
+        if (leadLen <= 0.0) return startPt
+        val first = contour.entities.first()
+        if (first is DxfEntity.Arc && first.isFullCircle) {
+            val r = (first.radius - leadLen).coerceAtLeast(0.5)
+            return Point2D(first.center.x + r, first.center.y)
         }
-
-        sb.appendLine("${nextSubN()}G01")
-        sb.appendLine("${nextSubN()}G90")
-        sb.appendLine("${nextSubN()}M17")
-        sb.appendLine("${nextSubN()}M02")
+        val dx = first.end.x - first.start.x
+        val dy = first.end.y - first.start.y
+        val len = hypot(dx, dy).takeIf { it > 0.0001 } ?: 1.0
+        val nx = -dy / len
+        val ny = dx / len
+        val sign = if (isHole) 1.0 else -1.0
+        return Point2D(startPt.x + nx * leadLen * sign, startPt.y + ny * leadLen * sign)
     }
-
-    private fun writeEntities(sb: StringBuilder, entities: List<DxfEntity>, nextSubN: () -> String) {
-        entities.forEach { entity ->
-            val dx = entity.end.x - entity.start.x
-            val dy = entity.end.y - entity.start.y
-            when (entity) {
-                is DxfEntity.Line -> sb.appendLine("${nextSubN()}G01X${fmt3(dx)}Y${fmt3(dy)}")
-                is DxfEntity.Arc -> {
-                    val iOff = entity.center.x - entity.start.x
-                    val jOff = entity.center.y - entity.start.y
-                    sb.appendLine("${nextSubN()}G02X${fmt3(dx)}Y${fmt3(dy)}I${fmt3(iOff)}J${fmt3(jOff)}")
-                }
-            }
-        }
-    }
-
-    private fun ensureContourDirection(entities: List<DxfEntity>, clockwise: Boolean): List<DxfEntity> {
-        var signedArea = 0.0
-        entities.forEach { e -> signedArea += (e.end.x - e.start.x) * (e.end.y + e.start.y) }
-        val isCurrentlyCW = signedArea > 0
-        if (isCurrentlyCW == clockwise) return entities
-        return entities.reversed().map { e ->
-            when (e) {
-                is DxfEntity.Line -> DxfEntity.Line(e.end, e.start)
-                is DxfEntity.Arc -> e.copy(start = e.end, end = e.start)
-            }
-        }
-    }
-
-    private fun fmt3(v: Double): String = String.format(Locale.US, "%.3f", v)
-    private fun fmt2(v: Double): String = String.format(Locale.US, "%.2f", v)
-    private fun fmt1(v: Double): String = String.format(Locale.US, "%.1f", v)
 }
