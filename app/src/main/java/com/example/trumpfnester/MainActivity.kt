@@ -157,7 +157,7 @@ fun NesterScreen() {
                 if (cursor.moveToFirst() && nameIdx != -1) realName = cursor.getString(nameIdx)
             }
             context.contentResolver.openInputStream(it)?.use { stream ->
-                val foundParts = CadFileParser.parseAll(stream, realName, 1)
+                val foundParts: List<DxfPart> = CadFileParser.parseAll(stream, realName, 1)
                 if (foundParts.isNotEmpty()) {
                     val startIdx = libraryParts.size
                     libraryParts = libraryParts + foundParts
