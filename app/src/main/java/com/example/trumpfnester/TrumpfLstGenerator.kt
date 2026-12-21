@@ -263,6 +263,7 @@ object TrumpfLstGenerator {
             val subName = "SP${uniqueParts.size + gIdx + 1}$cleanMainName".take(20)
             writeSubprogram(sb, subName, 201 + gIdx * 2, gPart.part, config, techTable, isGrid = true)
         }
+
         sb.appendLine("DA,'$cleanMainName','HP','',${f2(estMin)},'LST',1,0")
         sb.appendLine("START_TEXT")
         var hn = 10
@@ -272,13 +273,13 @@ object TrumpfLstGenerator {
         sb.appendLine("${nextHN()} MSG(\"AUTHOR: VASILIY TRUMPF - TRULASER 3030\")")
         sb.appendLine("${nextHN()} MSG(\"SHEET ${f2(sheetHdrThick)} X ${f2(config.sheetWidth)} X ${f2(config.sheetHeight)} \")")
         sb.appendLine("${nextHN()};(DATE: $dateStr TIME: $timeStr)")
-        sb.appendLine("${nextHN()}G71")
-        sb.appendLine("${nextHN()}F141000")
-        if (config.useMicrojoints) sb.appendLine("${nextHN()}TC_MICROJOINT(\"MIJO-1\")")
-        if (config.prePierceAll) sb.appendLine("${nextHN()}TC_PCS_PIERCE")
-        sb.appendLine("${nextHN()}TC_POS_LEVEL(${String.format(Locale.US, "%.1f", config.posLevel)})")
-        sb.appendLine("${nextHN()}TC_SHEET_TECH(\"SHT-1\");BLECHLAGE")
-        if (config.autoLoadSheet) sb.appendLine("${nextHN()}TC_SHEET_LOAD(\"SHL-1\")")
+        sb.appendLine("${nextHN()}G71;METRIC_UNITS_MM")
+        sb.appendLine("${nextHN()}F141000;MAX_RAPID_FEED")
+        if (config.useMicrojoints) sb.appendLine("${nextHN()}TC_MICROJOINT(\"MIJO-1\");ENABLE_MICROJOINTS")
+        if (config.prePierceAll) sb.appendLine("${nextHN()}TC_PCS_PIERCE;PRE_PIERCE_ALL_HOLES")
+        sb.appendLine("${nextHN()}TC_POS_LEVEL(${String.format(Locale.US, "%.1f", config.posLevel)});HEAD_Z_HEIGHT_MM")
+        sb.appendLine("${nextHN()}TC_SHEET_TECH(\"SHT-1\");SHEET_SIZE_AND_THICKNESS")
+        if (config.autoLoadSheet) sb.appendLine("${nextHN()}TC_SHEET_LOAD(\"SHL-1\");AUTO_LOAD_AND_MEASURE")
         sb.appendLine("${nextHN()};GOTOF ENTRY_LASER")
 
         realPlaced.forEachIndexed { idx, placed ->
@@ -336,10 +337,10 @@ object TrumpfLstGenerator {
         fun nextN(): String { val cur = "N$n"; n += 10; return cur }
 
         sb.appendLine("${nextN()} MSG(\"SUBPROGRAM,$subName\")")
-        sb.appendLine("${nextN()}G91")
+        sb.appendLine("${nextN()}G91;INCREMENTAL_COORDS")
         sb.appendLine("${nextN()};(PART_ID:$partId)")
         if (!isGrid) {
-            sb.appendLine("${nextN()}TC_POS_LEVEL(${String.format(Locale.US, "%.1f", config.posLevel)})")
+            sb.appendLine("${nextN()}TC_POS_LEVEL(${String.format(Locale.US, "%.1f", config.posLevel)});HEAD_Z_HEIGHT_MM")
         }
 
         val orderedContours = part.contours.sortedWith(
@@ -431,12 +432,12 @@ object TrumpfLstGenerator {
         }
 
         if (abs(curX) > 0.001 || abs(curY) > 0.001) {
-            sb.appendLine("${nextN()}G00X${f3(-curX)}Y${f3(-curY)}")
+            sb.appendLine("${nextN()}G00X${f3(-curX)}Y${f3(-curY)};RETURN_TO_PART_ZERO")
         }
-        sb.appendLine("${nextN()}G01")
-        sb.appendLine("${nextN()}G90")
-        sb.appendLine("${nextN()}M17")
-        sb.appendLine("${nextN()}M02")
+        sb.appendLine("${nextN()}G01;LINEAR_MODE")
+        sb.appendLine("${nextN()}G90;ABSOLUTE_COORDS")
+        sb.appendLine("${nextN()}M17;END_SUBPROGRAM")
+        sb.appendLine("${nextN()}M02;PROGRAM_STOP")
         sb.appendLine("STOP_TEXT")
     }
 
@@ -482,5 +483,126 @@ object TrumpfLstGenerator {
         val ny = dx / len
         val sign = if (isHole) 1.0 else -1.0
         return Point2D(startPt.x + nx * leadLen * sign, startPt.y + ny * leadLen * sign)
+    }
+    data class LstCodeBlocks(
+        val mainHpCode: String,
+        val partSubCodes: Map<String, String>
+    )
+
+    fun extractEditableBlocks(fullLst: String): LstCodeBlocks {
+        val lines = fullLst.lines()
+        var mainHp = ""
+        val subTexts = mutableMapOf<String, String>()
+
+        var inPartsSec = false
+        val partNamesByIdx = mutableMapOf<Int, String>()
+        for (raw in lines) {
+            val l = raw.trim()
+            if (l == "BEGIN_PARTS_IN_PROGRAM") { inPartsSec = true; continue }
+            if (l == "ENDE_PARTS_IN_PROGRAM") { inPartsSec = false; continue }
+            if (inPartsSec && l.startsWith("DA,")) {
+                val cols = l.split(",")
+                val pName = cols.getOrNull(7)?.trim('\'', ' ') ?: ""
+                val pIdx = cols.getOrNull(20)?.trim()?.toIntOrNull()
+                if (pIdx != null && pName.isNotEmpty() && !pName.startsWith("@")) {
+                    partNamesByIdx[pIdx] = pName
+                }
+            }
+        }
+
+        var i = 0
+        while (i < lines.size) {
+            val line = lines[i].trim()
+            if (line.startsWith("DA,") && (line.contains("'HP'") || line.contains("'UP'"))) {
+                val isHp = line.contains("'HP'")
+                val title = line.substringAfter("DA,'").substringBefore("'")
+                while (i < lines.size && lines[i].trim() != "START_TEXT") i++
+                i++
+                val body = StringBuilder()
+                var detectedIdx: Int? = null
+                while (i < lines.size && lines[i].trim() != "STOP_TEXT") {
+                    val cur = lines[i]
+                    Regex("""(?:PART_ID|НОМЕР ДЕТАЛИ)\s*:\s*(\d+)""").find(cur)?.let { m ->
+                        detectedIdx = m.groupValues[1].toIntOrNull()
+                    }
+                    body.appendLine(cur)
+                    i++
+                }
+                if (isHp) {
+                    mainHp = body.toString().trimEnd()
+                } else {
+                    val humanName = detectedIdx?.let { partNamesByIdx[it] } ?: title
+                    if (!subTexts.containsKey(humanName)) {
+                        subTexts[humanName] = body.toString().trimEnd()
+                    }
+                }
+            }
+            i++
+        }
+        return LstCodeBlocks(mainHp, subTexts)
+    }
+
+    fun mergeEditedBlocks(
+        baseFullLst: String,
+        editedHp: String,
+        editedPartSubs: Map<String, String>
+    ): String {
+        val lines = baseFullLst.lines()
+        val partNamesByIdx = mutableMapOf<Int, String>()
+        var inPartsSec = false
+        for (raw in lines) {
+            val l = raw.trim()
+            if (l == "BEGIN_PARTS_IN_PROGRAM") { inPartsSec = true; continue }
+            if (l == "ENDE_PARTS_IN_PROGRAM") { inPartsSec = false; continue }
+            if (inPartsSec && l.startsWith("DA,")) {
+                val cols = l.split(",")
+                val pName = cols.getOrNull(7)?.trim('\'', ' ') ?: ""
+                val pIdx = cols.getOrNull(20)?.trim()?.toIntOrNull()
+                if (pIdx != null && pName.isNotEmpty() && !pName.startsWith("@")) {
+                    partNamesByIdx[pIdx] = pName
+                }
+            }
+        }
+
+        val out = StringBuilder()
+        var i = 0
+        while (i < lines.size) {
+            val line = lines[i].trim()
+            if (line.startsWith("DA,") && (line.contains("'HP'") || line.contains("'UP'"))) {
+                val isHp = line.contains("'HP'")
+                val title = line.substringAfter("DA,'").substringBefore("'")
+                out.appendLine(lines[i])
+                i++
+                while (i < lines.size && lines[i].trim() != "START_TEXT") {
+                    out.appendLine(lines[i])
+                    i++
+                }
+                if (i < lines.size) out.appendLine(lines[i])
+                i++
+                val origBody = mutableListOf<String>()
+                var detectedIdx: Int? = null
+                while (i < lines.size && lines[i].trim() != "STOP_TEXT") {
+                    val cur = lines[i]
+                    Regex("""(?:PART_ID|НОМЕР ДЕТАЛИ)\s*:\s*(\d+)""").find(cur)?.let { m ->
+                        detectedIdx = m.groupValues[1].toIntOrNull()
+                    }
+                    origBody.add(cur)
+                    i++
+                }
+                if (isHp) {
+                    out.appendLine(editedHp.trimEnd())
+                } else {
+                    val humanName = detectedIdx?.let { partNamesByIdx[it] } ?: title
+                    val replacement = editedPartSubs[humanName]
+                    if (replacement != null) out.appendLine(replacement.trimEnd())
+                    else origBody.forEach { out.appendLine(it) }
+                }
+                if (i < lines.size) out.appendLine(lines[i])
+            } else {
+                out.appendLine(lines[i])
+            }
+            i++
+        }
+        return out.toString()
     }
 }
