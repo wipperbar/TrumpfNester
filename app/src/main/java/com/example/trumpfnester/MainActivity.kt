@@ -466,7 +466,6 @@ fun NesterScreen() {
             }
         }
     }
-
     @Composable
     fun NestCanvasBox(modifier: Modifier, showExpandButton: Boolean) {
         var lastTapTimeMs by remember { mutableLongStateOf(0L) }
@@ -765,7 +764,6 @@ fun NesterScreen() {
                     drawLine(Color(0xFF00E5FF), Offset(spx.x, spx.y - rSnap * 1.6f), Offset(spx.x, spx.y + rSnap * 1.6f), sw)
                 }
             }
-
             Row(
                 modifier = Modifier.align(Alignment.TopEnd).padding(6.dp),
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
@@ -833,7 +831,6 @@ fun NesterScreen() {
             }
         }
     }
-
     if (selectedTab == 0 || selectedTab == 1) {
         Column(
             modifier = Modifier
@@ -902,6 +899,7 @@ fun NesterScreen() {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.primary
             )
+
             OutlinedButton(onClick = { showTechSettings = !showTechSettings }, modifier = Modifier.fillMaxWidth()) {
                 Text(if (showTechSettings) "▲ Скрыть настройки технологии и раскроя" else "▼ Настройки технологии, загрузки и раскроя")
             }
@@ -973,6 +971,7 @@ fun NesterScreen() {
                     }
                 }
             }
+
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(value = sheetW, onValueChange = { sheetW = it }, label = { Text("Лист X (мм)") }, modifier = Modifier.weight(1f))
                 OutlinedTextField(value = sheetH, onValueChange = { sheetH = it }, label = { Text("Лист Y (мм)") }, modifier = Modifier.weight(1f))
@@ -1134,7 +1133,6 @@ fun NesterScreen() {
                     }
                 }
             }
-
             Button(
                 onClick = {
                     val baseName = loadedLstFileName?.substringBeforeLast(".")
@@ -1310,6 +1308,7 @@ fun NesterScreen() {
             }
         )
     }
+
     if (isFullScreenCanvas) {
         Dialog(
             onDismissRequest = { isFullScreenCanvas = false },
@@ -1342,7 +1341,6 @@ fun NesterScreen() {
             }
         }
     }
-
     if (selectedTab == 2) {
         var shapeType by remember { mutableStateOf(ParametricShapeType.RECTANGLE) }
         var dimA by remember { mutableStateOf("200") }
@@ -1367,6 +1365,7 @@ fun NesterScreen() {
         }
 
         val previewShape = buildCurrentShape()
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
@@ -1471,13 +1470,57 @@ fun NesterScreen() {
         }
     }
     if (selectedTab == 3) {
+        var codeSubTabIndex by remember { mutableIntStateOf(0) }
+        var hpBlockText by remember { mutableStateOf("") }
+        var partSubBlocks by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
+        var activeManualEntry by remember { mutableStateOf<ManualEntry?>(null) }
+        var showFullManualDialog by remember { mutableStateOf(false) }
+
+        LaunchedEffect(selectedTab, rawLstCodeText) {
+            val sourceLst = rawLstCodeText.ifBlank {
+                val progName = placedParts.firstOrNull { !it.isGridCut }?.part?.name?.take(12) ?: "TRUMPF_3030"
+                TrumpfLstGenerator.generateLst(progName, currentCfg, activeNestParts, placedParts).also {
+                    rawLstCodeText = it
+                }
+            }
+            val blocks = TrumpfLstGenerator.extractEditableBlocks(sourceLst)
+            hpBlockText = blocks.mainHpCode
+            partSubBlocks = blocks.partSubCodes
+        }
+
+        val partTabNames = partSubBlocks.keys.toList()
+        val allSubTabs = listOf("Раскладка (HP)") + partTabNames
+        if (codeSubTabIndex >= allSubTabs.size) codeSubTabIndex = 0
+
+        val currentEditorText = if (codeSubTabIndex == 0) {
+            hpBlockText
+        } else {
+            val activePartName = partTabNames.getOrNull(codeSubTabIndex - 1) ?: ""
+            partSubBlocks[activePartName] ?: ""
+        }
+
+        val detectedCommands = remember(currentEditorText) {
+            TrumpfManualData.findCommandsInCode(currentEditorText)
+        }
+
         Column(
             modifier = Modifier
                 .fillMaxSize()
                 .padding(16.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            Text("TRUMPF TruLaser 3030 — Редактор кода .LST", style = MaterialTheme.typography.titleMedium)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("TRUMPF TruLaser 3030 — Код .LST", style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                FilledTonalButton(
+                    onClick = { activeManualEntry = null; showFullManualDialog = true },
+                    contentPadding = PaddingValues(horizontal = 10.dp)
+                ) { Text("Справочник УП", maxLines = 1) }
+            }
+
             TabRow(selectedTabIndex = selectedTab) {
                 Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("Раскрой") })
                 Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("Редактор .LST") })
@@ -1485,19 +1528,74 @@ fun NesterScreen() {
                 Tab(selected = selectedTab == 3, onClick = { selectedTab = 3 }, text = { Text("Код .LST") })
             }
 
+            ScrollableTabRow(
+                selectedTabIndex = codeSubTabIndex,
+                edgePadding = 0.dp
+            ) {
+                allSubTabs.forEachIndexed { idx, tabTitle ->
+                    Tab(
+                        selected = codeSubTabIndex == idx,
+                        onClick = { codeSubTabIndex = idx },
+                        text = { Text(tabTitle, maxLines = 1) }
+                    )
+                }
+            }
+
+            if (detectedCommands.isNotEmpty()) {
+                Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = "Команды в коде (нажмите для открытия страницы справочника):",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.secondary
+                    )
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState()),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        detectedCommands.forEach { cmdEntry ->
+                            SuggestionChip(
+                                onClick = {
+                                    activeManualEntry = cmdEntry
+                                    showFullManualDialog = true
+                                },
+                                label = {
+                                    Text(
+                                        text = cmdEntry.command,
+                                        color = MaterialTheme.colorScheme.primary,
+                                        style = MaterialTheme.typography.labelMedium
+                                    )
+                                }
+                            )
+                        }
+                    }
+                }
+            }
+
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 OutlinedButton(
                     onClick = {
                         val progName = placedParts.firstOrNull { !it.isGridCut }?.part?.name?.take(12) ?: "TRUMPF_3030"
-                        rawLstCodeText = TrumpfLstGenerator.generateLst(progName, currentCfg, activeNestParts, placedParts)
-                        Toast.makeText(context, "Код .LST обновлён из раскроя", Toast.LENGTH_SHORT).show()
+                        val fresh = TrumpfLstGenerator.generateLst(progName, currentCfg, activeNestParts, placedParts)
+                        rawLstCodeText = fresh
+                        val blocks = TrumpfLstGenerator.extractEditableBlocks(fresh)
+                        hpBlockText = blocks.mainHpCode
+                        partSubBlocks = blocks.partSubCodes
+                        Toast.makeText(context, "Код обновлён из раскроя", Toast.LENGTH_SHORT).show()
                     },
                     modifier = Modifier.weight(1f)
-                ) { Text("Сформировать из раскроя", maxLines = 1) }
+                ) { Text("Из раскроя", maxLines = 1) }
 
                 Button(
                     onClick = {
-                        val parsed = LstParser.parse(rawLstCodeText.byteInputStream(), loadedLstFileName ?: "edited.lst")
+                        val base = rawLstCodeText.ifBlank {
+                            val progName = placedParts.firstOrNull { !it.isGridCut }?.part?.name?.take(12) ?: "TRUMPF_3030"
+                            TrumpfLstGenerator.generateLst(progName, currentCfg, activeNestParts, placedParts)
+                        }
+                        val merged = TrumpfLstGenerator.mergeEditedBlocks(base, hpBlockText, partSubBlocks)
+                        rawLstCodeText = merged
+                        val parsed = LstParser.parse(merged.byteInputStream(), loadedLstFileName ?: "edited.lst")
                         if (parsed.placedParts.isNotEmpty()) {
                             selectedMetal = parsed.metalType
                             sheetW = String.format(Locale.US, "%.0f", parsed.sheetWidth)
@@ -1506,9 +1604,9 @@ fun NesterScreen() {
                             activeNestParts = emptyList()
                             placedParts = parsed.placedParts
                             selectedTab = 1
-                            Toast.makeText(context, "Применено на лист: ${parsed.placedParts.count { !it.isGridCut }} дет.", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, "Правки применены на лист!", Toast.LENGTH_SHORT).show()
                         } else {
-                            Toast.makeText(context, "Контуры деталей в коде не найдены", Toast.LENGTH_SHORT).show()
+                            Toast.makeText(context, "Код сохранён в буфер программы", Toast.LENGTH_SHORT).show()
                         }
                     },
                     modifier = Modifier.weight(1f)
@@ -1517,21 +1615,158 @@ fun NesterScreen() {
 
             Button(
                 onClick = {
+                    val base = rawLstCodeText.ifBlank {
+                        val progName = placedParts.firstOrNull { !it.isGridCut }?.part?.name?.take(12) ?: "TRUMPF_3030"
+                        TrumpfLstGenerator.generateLst(progName, currentCfg, activeNestParts, placedParts)
+                    }
+                    rawLstCodeText = TrumpfLstGenerator.mergeEditedBlocks(base, hpBlockText, partSubBlocks)
                     val baseName = loadedLstFileName?.substringBeforeLast(".") ?: "edited_program"
                     lstSaver.launch("$baseName.lst")
                 },
-                enabled = rawLstCodeText.isNotBlank(),
+                enabled = hpBlockText.isNotBlank() || partSubBlocks.isNotEmpty(),
                 modifier = Modifier.fillMaxWidth()
-            ) { Text("Сохранить код в .LST") }
+            ) { Text("Сохранить в .LST") }
 
-            OutlinedTextField(
-                value = rawLstCodeText,
-                onValueChange = { rawLstCodeText = it },
-                label = { Text("Управляющая программа TRUMPF (.LST)") },
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .weight(1f)
-            )
+            if (codeSubTabIndex == 0) {
+                OutlinedTextField(
+                    value = hpBlockText,
+                    onValueChange = { hpBlockText = it },
+                    label = { Text("Раскладка на листе и основные команды (HP)") },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                )
+            } else {
+                val activePartName = partTabNames.getOrNull(codeSubTabIndex - 1) ?: ""
+                val activePartCode = partSubBlocks[activePartName] ?: ""
+                OutlinedTextField(
+                    value = activePartCode,
+                    onValueChange = { updated ->
+                        partSubBlocks = partSubBlocks + (activePartName to updated)
+                    },
+                    label = { Text("Код резки детали: $activePartName") },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .weight(1f)
+                )
+            }
+        }
+        if (showFullManualDialog) {
+            var manualSearch by remember { mutableStateOf("") }
+            var selectedCat by remember { mutableStateOf(ManualCategory.ALL) }
+
+            val filteredEntries = TrumpfManualData.entries.filter { entry ->
+                val catMatch = selectedCat == ManualCategory.ALL || entry.category == selectedCat
+                val q = manualSearch.trim().lowercase()
+                val textMatch = q.isEmpty() ||
+                    entry.command.lowercase().contains(q) ||
+                    entry.title.lowercase().contains(q) ||
+                    entry.description.lowercase().contains(q)
+                catMatch && textMatch
+            }
+
+            Dialog(
+                onDismissRequest = { showFullManualDialog = false },
+                properties = DialogProperties(usePlatformDefaultWidth = false)
+            ) {
+                Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Справочник программирования TRUMPF (Sinumerik 840D)",
+                                style = MaterialTheme.typography.titleMedium,
+                                modifier = Modifier.weight(1f)
+                            )
+                            Button(
+                                onClick = { showFullManualDialog = false },
+                                contentPadding = PaddingValues(horizontal = 10.dp)
+                            ) { Text("Закрыть") }
+                        }
+
+                        OutlinedTextField(
+                            value = manualSearch,
+                            onValueChange = { manualSearch = it },
+                            label = { Text("Поиск по команде или описанию (например, TC_LASER_ON, прожиг)") },
+                            singleLine = true,
+                            modifier = Modifier.fillMaxWidth()
+                        )
+
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .horizontalScroll(rememberScrollState()),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            ManualCategory.entries.forEach { cat ->
+                                FilterChip(
+                                    selected = selectedCat == cat,
+                                    onClick = { selectedCat = cat },
+                                    label = { Text(cat.label) }
+                                )
+                            }
+                        }
+
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .weight(1f)
+                                .verticalScroll(rememberScrollState()),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            activeManualEntry?.let { highlighted ->
+                                Card(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer)
+                                ) {
+                                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            Text("Выбранная команда: ${highlighted.command}", style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.primary)
+                                            TextButton(onClick = { activeManualEntry = null }) { Text("Показать все") }
+                                        }
+                                        Text(highlighted.title, style = MaterialTheme.typography.titleSmall)
+                                        Text("Синтаксис: ${highlighted.syntax}", style = MaterialTheme.typography.labelMedium)
+                                        Text(highlighted.description, style = MaterialTheme.typography.bodySmall)
+                                        Text("Параметры:\n${highlighted.parameters}", style = MaterialTheme.typography.bodySmall)
+                                        Text("Пример в УП:\n${highlighted.example}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
+                                    }
+                                }
+                            }
+
+                            filteredEntries.forEach { entry ->
+                                if (entry.command != activeManualEntry?.command) {
+                                    Card(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
+                                    ) {
+                                        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                            Text("${entry.command} — ${entry.title}", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.primary)
+                                            Text("Синтаксис: ${entry.syntax}", style = MaterialTheme.typography.labelMedium)
+                                            Text(entry.description, style = MaterialTheme.typography.bodySmall)
+                                            Text("Параметры:\n${entry.parameters}", style = MaterialTheme.typography.bodySmall)
+                                            Text("Пример:\n${entry.example}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.secondary)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
         }
     }
 }
+
+
