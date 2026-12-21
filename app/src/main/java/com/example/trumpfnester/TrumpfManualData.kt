@@ -244,9 +244,9 @@ object TrumpfManualData {
                     command = "F141000",
                     category = ManualCategory.M_AND_SPECIAL,
                     title = "Максимальная скорость подачи приводов / управление подачей",
-                    syntax = "F141000 / AF=$P_F / F=AF*0.50FLIN",
+                    syntax = "F141000 / AF=\$P_F / F=AF*0.50FLIN",
                     parameters = "• F141000 — максимальная скорость позиционирования (141 м/мин).\n" +
-                            "• AF=$P_F — сохранение текущей рабочей скорости резки в переменную AF.\n" +
+                            "• AF=\$P_F — сохранение текущей рабочей скорости резки в переменную AF.\n" +
                             "• F=AF*0.50FLIN — линейное снижение скорости до 50% перед острым углом.\n" +
                             "• F=AF*1.00FNORM — возврат к 100% рабочей скорости.",
                     description = "Управляет скоростью перемещения и плавным замедлением на сложных углах и радиусах.",
@@ -282,7 +282,6 @@ object TrumpfManualData {
             )
         )
 
-    // Находит все команды справочника, которые встречаются в переданном тексте кода
     fun findCommandsInCode(codeText: String): List<ManualEntry> {
         if (codeText.isBlank()) return emptyList()
         val upper = codeText.uppercase()
