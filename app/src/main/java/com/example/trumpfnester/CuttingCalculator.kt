@@ -123,7 +123,7 @@ object CuttingCalculator {
     }
 
     private fun estimatePierceTimeSec(config: SheetConfig): Double {
-        if (config.pierceMode == PierceMode.EDGE_START) return 0.1
+        if (config.pierceMode == PierceMode.EDGE) return 0.1
         val base = when {
             config.thickness <= 2.0 -> 0.2
             config.thickness <= 5.0 -> 0.6
