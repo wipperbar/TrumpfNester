@@ -19,7 +19,7 @@ object TrumpfLstGenerator {
 
         val dateStr = SimpleDateFormat("dd.MM.yyyy", Locale.US).format(Date())
         val timeStr = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
-        val cleanMainName = programName.replace(Regex("[^A-Za-z0-9_]"), "").take(20).ifEmpty { "TRUMPF3030" }
+        val cleanMainName = programName.replace(Regex("[^A-Za-z0-9_]"), "_").trim('_').take(20).ifEmpty { "TRUMPF3030" }
         val techTable = config.getTrumpfTechTable()
         val stats = CuttingCalculator.calculate(config, placedParts)
         val estMin = stats.estimatedMinutes.coerceAtLeast(0.01)
@@ -349,33 +349,59 @@ object TrumpfLstGenerator {
 
         var curX = 0.0
         var curY = 0.0
+        val halfKerf = config.getKerfWidthMm() / 2.0
 
         orderedContours.forEachIndexed { cIdx, contour ->
             if (contour.entities.isEmpty()) return@forEachIndexed
             sb.appendLine("${nextN()};(CONTOUR:${cIdx + 1})")
 
-            val firstEnt = contour.entities.first()
-            val startPt = firstEnt.start
-
             if (contour.isEngraving) {
+                val firstEnt = contour.entities.first()
+                val startPt = firstEnt.start
                 val dxMove = startPt.x - curX
                 val dyMove = startPt.y - curY
                 if (abs(dxMove) > 0.001 || abs(dyMove) > 0.001) {
                     sb.appendLine("${nextN()}G00X${f3(dxMove)}Y${f3(dyMove)}")
                     curX = startPt.x; curY = startPt.y
                 }
-                sb.appendLine("${nextN()}TC_LASER_ON(11,\"$techTable\",0,500);KENNZ_SprintLine")
-                contour.entities.forEach { entity ->
-                    val (nx, ny) = emitEntityMove(sb, entity, curX, curY, ::nextN, ::f3)
-                    curX = nx; curY = ny
+                if (config.markingMode == MarkingMode.CENTER_PUNCH) {
+                    val punchPoints = mutableListOf(startPt)
+                    contour.entities.forEach { ent ->
+                        if (hypot(ent.end.x - punchPoints.last().x, ent.end.y - punchPoints.last().y) > 0.5) {
+                            punchPoints.add(ent.end)
+                        }
+                    }
+                    punchPoints.forEachIndexed { pIdx, pt ->
+                        if (pIdx > 0) {
+                            sb.appendLine("${nextN()}G00X${f3(pt.x - curX)}Y${f3(pt.y - curY)}")
+                            curX = pt.x; curY = pt.y
+                        }
+                        sb.appendLine("${nextN()}TC_LASER_ON(11,\"$techTable\",0,${config.markingMode.speedCode});${config.markingMode.comment}")
+                        sb.appendLine("${nextN()}G01X0.000Y0.000")
+                        sb.appendLine("${nextN()}TC_LASER_OFF(3);${config.markingMode.comment}_ENDE")
+                    }
+                } else {
+                    sb.appendLine("${nextN()}TC_LASER_ON(11,\"$techTable\",0,${config.markingMode.speedCode});${config.markingMode.comment}")
+                    contour.entities.forEach { entity ->
+                        val (nx, ny) = emitEntityMove(sb, entity, curX, curY, ::nextN, ::f3)
+                        curX = nx; curY = ny
+                    }
+                    sb.appendLine("${nextN()}TC_LASER_OFF(3);${config.markingMode.comment}_ENDE")
                 }
-                sb.appendLine("${nextN()}TC_LASER_OFF(3);KENNZ_SprintLine_ENDE")
                 return@forEachIndexed
             }
 
             val isHole = contour.isHole
+            val isCcw = isContourCcw(contour)
+            val workEntities = if (!config.kerfCorrection && !isGrid && halfKerf > 0.001) {
+                offsetContourEntities(contour, if (isHole) -halfKerf else halfKerf, isCcw)
+            } else {
+                contour.entities
+            }
+
+            val startPt = workEntities.first().start
             val leadLen = if (isGrid) 0.0 else if (isHole) config.holeLeadInLength else config.outerLeadInLength
-            val piercePt = if (isGrid) startPt else computePiercePoint(contour, startPt, leadLen, isHole)
+            val piercePt = if (isGrid) startPt else computePiercePointFromEntities(workEntities, startPt, leadLen, isHole, isCcw)
 
             if (config.filmEvaporation && !isGrid) {
                 val dxVap = piercePt.x - curX
@@ -391,7 +417,7 @@ object TrumpfLstGenerator {
                     sb.appendLine("${nextN()}G01X${f3(dxLeadV)}Y${f3(dyLeadV)}")
                     curX = startPt.x; curY = startPt.y
                 }
-                contour.entities.forEach { entity ->
+                workEntities.forEach { entity ->
                     val (nx, ny) = emitEntityMove(sb, entity, curX, curY, ::nextN, ::f3)
                     curX = nx; curY = ny
                 }
@@ -410,7 +436,14 @@ object TrumpfLstGenerator {
             sb.appendLine("${nextN()}TC_LASER_ON(9,\"$techTable\",${config.pierceMode.code},$speedFlag)$comment")
 
             if (config.kerfCorrection && !isGrid) {
-                sb.appendLine("${nextN()}TC_LASERCORR_ON(T_LEFT)")
+                val corrSide = when {
+                    !isHole && isCcw -> "T_RIGHT"
+                    !isHole && !isCcw -> "T_LEFT"
+                    isHole && !isCcw -> "T_LEFT"
+                    else -> "T_RIGHT"
+                }
+                sb.appendLine("${nextN()}TC_LASERCORR_ON($corrSide)")
+                sb.appendLine("${nextN()}G01X0.000Y0.000")
             }
 
             val dxLead = startPt.x - curX
@@ -420,7 +453,7 @@ object TrumpfLstGenerator {
                 curX = startPt.x; curY = startPt.y
             }
 
-            contour.entities.forEach { entity ->
+            workEntities.forEach { entity ->
                 val (nx, ny) = emitEntityMove(sb, entity, curX, curY, ::nextN, ::f3)
                 curX = nx; curY = ny
             }
@@ -468,10 +501,66 @@ object TrumpfLstGenerator {
             }
         }
     }
+    private fun isContourCcw(contour: DxfContour): Boolean {
+        var area2 = 0.0
+        contour.entities.forEach { ent ->
+            area2 += (ent.start.x * ent.end.y - ent.end.x * ent.start.y)
+        }
+        return area2 >= 0.0
+    }
 
-    private fun computePiercePoint(contour: DxfContour, startPt: Point2D, leadLen: Double, isHole: Boolean): Point2D {
-        if (leadLen <= 0.0) return startPt
-        val first = contour.entities.first()
+    private fun offsetContourEntities(contour: DxfContour, deltaMm: Double, isCcw: Boolean): List<DxfEntity> {
+        val ents = contour.entities
+        if (ents.size == 1 && ents[0] is DxfEntity.Arc && (ents[0] as DxfEntity.Arc).isFullCircle) {
+            val c = ents[0] as DxfEntity.Arc
+            val newR = (c.radius + deltaMm).coerceAtLeast(0.2)
+            val newStart = Point2D(c.center.x + newR, c.center.y)
+            return listOf(c.copy(radius = newR, start = newStart, end = newStart))
+        }
+        data class Seg(val p1: Point2D, val p2: Point2D, val orig: DxfEntity)
+        val outSign = if (isCcw) 1.0 else -1.0
+        val shifted = ents.map { ent ->
+            val dx = ent.end.x - ent.start.x
+            val dy = ent.end.y - ent.start.y
+            val len = hypot(dx, dy).takeIf { it > 1e-6 } ?: 1.0
+            val nx = (dy / len) * outSign * deltaMm
+            val ny = (-dx / len) * outSign * deltaMm
+            Seg(Point2D(ent.start.x + nx, ent.start.y + ny), Point2D(ent.end.x + nx, ent.end.y + ny), ent)
+        }
+        fun intersectLines(a1: Point2D, a2: Point2D, b1: Point2D, b2: Point2D): Point2D {
+            val d1x = a2.x - a1.x; val d1y = a2.y - a1.y
+            val d2x = b2.x - b1.x; val d2y = b2.y - b1.y
+            val denom = d1x * d2y - d1y * d2x
+            if (abs(denom) < 1e-6) return a2
+            val t = ((b1.x - a1.x) * d2y - (b1.y - a1.y) * d2x) / denom
+            return Point2D(a1.x + t * d1x, a1.y + t * d1y)
+        }
+        val corners = shifted.indices.map { i ->
+            val prev = shifted[(i - 1 + shifted.size) % shifted.size]
+            val cur = shifted[i]
+            intersectLines(prev.p1, prev.p2, cur.p1, cur.p2)
+        }
+        return shifted.indices.map { i ->
+            val s = corners[i]
+            val e = corners[(i + 1) % corners.size]
+            val orig = shifted[i].orig
+            if (orig is DxfEntity.Arc) {
+                orig.copy(radius = (orig.radius + deltaMm).coerceAtLeast(0.2), start = s, end = e)
+            } else {
+                DxfEntity.Line(s, e)
+            }
+        }
+    }
+
+    private fun computePiercePointFromEntities(
+        entities: List<DxfEntity>,
+        startPt: Point2D,
+        leadLen: Double,
+        isHole: Boolean,
+        isCcw: Boolean
+    ): Point2D {
+        if (leadLen <= 0.0 || entities.isEmpty()) return startPt
+        val first = entities.first()
         if (first is DxfEntity.Arc && first.isFullCircle) {
             val r = (first.radius - leadLen).coerceAtLeast(0.5)
             return Point2D(first.center.x + r, first.center.y)
@@ -479,11 +568,28 @@ object TrumpfLstGenerator {
         val dx = first.end.x - first.start.x
         val dy = first.end.y - first.start.y
         val len = hypot(dx, dy).takeIf { it > 0.0001 } ?: 1.0
-        val nx = -dy / len
-        val ny = dx / len
-        val sign = if (isHole) 1.0 else -1.0
-        return Point2D(startPt.x + nx * leadLen * sign, startPt.y + ny * leadLen * sign)
+        val outX = (dy / len) * (if (isCcw) 1.0 else -1.0)
+        val outY = (-dx / len) * (if (isCcw) 1.0 else -1.0)
+        val sign = if (isHole) -1.0 else 1.0
+        return Point2D(startPt.x + outX * leadLen * sign, startPt.y + outY * leadLen * sign)
     }
+
+    fun applySavedFileName(lstText: String, rawFileName: String): String {
+        val cleanName = rawFileName.substringBeforeLast(".")
+            .replace(Regex("[^A-Za-z0-9_]"), "_")
+            .trim('_')
+            .take(20)
+            .ifEmpty { "TRUMPF3030" }
+
+        val oldHpName = Regex("""DA,'([^']+)','HP'""").find(lstText)?.groupValues?.get(1) ?: return lstText
+        if (oldHpName == cleanName) return lstText
+
+        return lstText
+            .replace("'$oldHpName'", "'$cleanName'")
+            .replace("\\$oldHpName.lst", "\\$cleanName.lst")
+            .replace("MAIN_PROGRAM,$oldHpName", "MAIN_PROGRAM,$cleanName")
+    }
+
     data class LstCodeBlocks(
         val mainHpCode: String,
         val partSubCodes: Map<String, String>
