@@ -95,7 +95,7 @@ data class SheetConfig(
     val posLevel: Double = 40.0,
     val useMicrojoints: Boolean = true,
     val prePierceAll: Boolean = true,
-    val sheetMeasure: Boolean = true,
+    val sheetMeasure: Boolean = false,
     val autoLoadSheet: Boolean = true,
     val loadType: SheetLoadType = SheetLoadType.AUTO_FULL,
     val autoRotateForEconomy: Boolean = true,
@@ -119,7 +119,7 @@ data class SheetConfig(
         val tenths = kotlin.math.round(eff * 10.0).toInt().toString().padStart(2, '0')
         return when (metalType) {
             MetalType.BLACK_STEEL -> "ST0${tenths}MD0-O2S0-30-2"
-            MetalType.STAINLESS -> "CR0${tenths}MD0-N2S0-30-2"
+            MetalType.STAINLESS -> "SS0${tenths}MD0-N2S0-30-2"
         }
     }
 
