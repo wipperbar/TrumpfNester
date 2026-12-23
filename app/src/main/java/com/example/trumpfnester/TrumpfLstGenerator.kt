@@ -562,8 +562,13 @@ object TrumpfLstGenerator {
         if (leadLen <= 0.0 || entities.isEmpty()) return startPt
         val first = entities.first()
         if (first is DxfEntity.Arc && first.isFullCircle) {
-            val r = (first.radius - leadLen).coerceAtLeast(0.5)
-            return Point2D(first.center.x + r, first.center.y)
+            // Для отверстия врезка внутри (radius - leadLen), для наружного контура шайбы — снаружи (radius + leadLen)
+            val pierceR = if (isHole) {
+                (first.radius - leadLen).coerceAtLeast(0.5)
+            } else {
+                first.radius + leadLen
+            }
+            return Point2D(first.center.x + pierceR, first.center.y)
         }
         val dx = first.end.x - first.start.x
         val dy = first.end.y - first.start.y
