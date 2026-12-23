@@ -8,7 +8,6 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
@@ -34,6 +33,7 @@ class MainActivity : ComponentActivity() {
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NesterScreen() {
     val context = LocalContext.current
@@ -45,6 +45,7 @@ fun NesterScreen() {
     var sheetW by remember { mutableStateOf("2500") }
     var sheetH by remember { mutableStateOf("1250") }
     var thickness by remember { mutableStateOf("2.0") }
+    var thicknessMenuExpanded by remember { mutableStateOf(false) }
     var edgeMargin by remember { mutableStateOf("10") }
     var partSpacing by remember { mutableStateOf("5") }
 
@@ -60,7 +61,7 @@ fun NesterScreen() {
     var posLevel by remember { mutableStateOf("40.0") }
     var useMicrojoints by remember { mutableStateOf(true) }
     var prePierceAll by remember { mutableStateOf(true) }
-    var sheetMeasure by remember { mutableStateOf(true) }
+    var sheetMeasure by remember { mutableStateOf(false) }
     var autoLoadSheet by remember { mutableStateOf(true) }
     var loadType by remember { mutableStateOf(SheetLoadType.AUTO_FULL) }
     var autoRotateEconomy by remember { mutableStateOf(true) }
@@ -259,7 +260,6 @@ fun NesterScreen() {
             } else {
                 TrumpfLstGenerator.generateLst(baseProgName, currentCfg, activeNestParts, placedParts)
             }
-            // Подставляем имя сохранённого файла во все таблицы .LST, чтобы станок импортировал программу под этим именем
             val finalLstContent = TrumpfLstGenerator.applySavedFileName(rawContent, savedFileName)
             context.contentResolver.openOutputStream(it)?.use { out -> out.write(finalLstContent.toByteArray()) }
             Toast.makeText(context, "Сохранено для станка: $baseProgName.lst", Toast.LENGTH_SHORT).show()
@@ -316,7 +316,6 @@ fun NesterScreen() {
         }
         applyPlacedPartsWithHistory(mut)
     }
-
     if (selectedTab == 0 || selectedTab == 1) {
         Column(
             modifier = Modifier
@@ -391,12 +390,32 @@ fun NesterScreen() {
                 MetalType.BLACK_STEEL -> listOf("0.8", "1.0", "1.3", "1.5", "2.0", "2.5", "3.0", "3.5", "4.0", "4.5", "5.0", "6.0", "8.0", "10.0", "12.0", "12.7", "15.0", "16.0", "19.0", "20.0")
             }
 
-            Row(
-                modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ExposedDropdownMenuBox(
+                expanded = thicknessMenuExpanded,
+                onExpandedChange = { thicknessMenuExpanded = !thicknessMenuExpanded },
+                modifier = Modifier.fillMaxWidth()
             ) {
-                availableThicknesses.forEach { thickItem ->
-                    FilterChip(selected = thickness == thickItem, onClick = { thickness = thickItem }, label = { Text("$thickItem мм") })
+                OutlinedTextField(
+                    value = "$thickness мм",
+                    onValueChange = {},
+                    readOnly = true,
+                    label = { Text("Толщина металла") },
+                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = thicknessMenuExpanded) },
+                    modifier = Modifier.menuAnchor().fillMaxWidth()
+                )
+                ExposedDropdownMenu(
+                    expanded = thicknessMenuExpanded,
+                    onDismissRequest = { thicknessMenuExpanded = false }
+                ) {
+                    availableThicknesses.forEach { thickItem ->
+                        DropdownMenuItem(
+                            text = { Text("$thickItem мм") },
+                            onClick = {
+                                thickness = thickItem
+                                thicknessMenuExpanded = false
+                            }
+                        )
+                    }
                 }
             }
 
@@ -641,7 +660,6 @@ fun NesterScreen() {
                     }
                 }
             }
-
             Button(
                 onClick = {
                     val baseName = loadedLstFileName?.substringBeforeLast(".")
@@ -675,7 +693,6 @@ fun NesterScreen() {
                 onOpenSnapDialog = { showSnapDistanceDialog = true },
                 onRequestDeletePart = { deleteTargetPartIndex = it; showDeleteChoiceDialog = true }
             )
-
             if (placedParts.isNotEmpty()) {
                 OutlinedButton(onClick = { showPlacedList = !showPlacedList }, modifier = Modifier.fillMaxWidth()) {
                     Text(if (showPlacedList) "▲ Скрыть список деталей на листе" else "▼ Детали на листе (${placedParts.count { !it.isGridCut }} шт.)")
@@ -703,6 +720,7 @@ fun NesterScreen() {
                         }
                     }
                 }
+
                 val stats = CuttingCalculator.calculate(currentCfg, placedParts)
                 val mins = stats.estimatedMinutes.toInt()
                 val secs = ((stats.estimatedMinutes - mins) * 60).toInt()
@@ -735,7 +753,6 @@ fun NesterScreen() {
             }
         }
     }
-
     if (showSnapDistanceDialog) {
         var distInput by remember { mutableStateOf(partSpacing) }
         var snapDir by remember { mutableStateOf("LEFT") }
@@ -815,6 +832,7 @@ fun NesterScreen() {
             }
         )
     }
+
     if (isFullScreenCanvas) {
         Dialog(onDismissRequest = { isFullScreenCanvas = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
@@ -844,7 +862,6 @@ fun NesterScreen() {
                         onOpenSnapDialog = { showSnapDistanceDialog = true },
                         onRequestDeletePart = { deleteTargetPartIndex = it; showDeleteChoiceDialog = true }
                     )
-
                     SelectedPartControls(
                         placedParts = placedParts, selectedIndices = selectedIndices,
                         onPlacedPartsChange = ::applyPlacedPartsWithHistory, onSelectedIndicesChange = { selectedIndices = it },
@@ -896,11 +913,4 @@ fun NesterScreen() {
         )
     }
 }
-
-
-
-
-
-
-
 
