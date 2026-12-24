@@ -25,8 +25,11 @@ object DxfParser {
             }
             val a1 = Math.toDegrees(atan2(start.y - center.y, start.x - center.x))
             val a2 = Math.toDegrees(atan2(end.y - center.y, end.x - center.x))
-            val (sDeg, eDeg) = if (ccw) (a1 to a2) else (a2 to a1)
-            return DxfEntity.Arc(center, radius, sDeg, eDeg, false, start, end)
+            return if (ccw) {
+                DxfEntity.Arc(center, radius, a1, a2, false, start, end)
+            } else {
+                DxfEntity.Arc(center, radius, a2, a1, false, end, start)
+            }
         }
     }
 
@@ -68,7 +71,8 @@ object DxfParser {
         val cy = midY + ny * distToCenter * sign
         return Seg(p1, p2, isArc = true, center = Point2D(cx, cy), radius = r, ccw = bulge > 0)
     }
-    // === БЛОК 2: РАЗБОР ОДНОГО DXF-ПРИМИТИВА (LINE, CIRCLE, ARC, LWPOLYLINE) ===
+
+    // === БЛОК 2: РАЗБОР БАЗОВЫХ DXF-ПРИМИТИВОВ (LINE, CIRCLE, ARC, LWPOLYLINE) ===
     private fun parseSingleEntity(
         lines: List<String>,
         startIdx: Int,
@@ -184,7 +188,76 @@ object DxfParser {
         }
         return i
     }
-    // === БЛОК 3: СЛОЖНЫЕ ПРИМИТИВЫ (POLYLINE, SPLINE, ELLIPSE, ВСТАВКИ БЛОКОВ INSERT) ===
+
+    // === БЛОК 3: МАТЕМАТИЧЕСКИЙ NURBS / B-SPLINE ВЫЧИСЛИТЕЛЬ (АЛГОРИТМ ДЕ БУРА) ===
+    private fun evaluateNurbsSpline(
+        ctrlPts: List<Point2D>,
+        knotsIn: List<Double>,
+        weightsIn: List<Double>,
+        degreeIn: Int,
+        closed: Boolean
+    ): List<Point2D> {
+        if (ctrlPts.size < 2) return ctrlPts
+        val n = ctrlPts.size - 1
+        val p = degreeIn.coerceIn(1, minOf(5, n))
+
+        val weights = if (weightsIn.size == ctrlPts.size) weightsIn else List(ctrlPts.size) { 1.0 }
+        val expectedKnots = n + p + 2
+        val knots: List<Double> = if (knotsIn.size == expectedKnots) {
+            knotsIn
+        } else {
+            // Генерируем стандартный зажатый (clamped) узловой вектор, если в файле неполные узлы
+            List(expectedKnots) { idx ->
+                when {
+                    idx <= p -> 0.0
+                    idx >= n + 1 -> (n - p + 1).toDouble()
+                    else -> (idx - p).toDouble()
+                }
+            }
+        }
+
+        val uStart = knots[p]
+        val uEnd = knots[n + 1]
+        if (uEnd - uStart <= 1e-9) return ctrlPts
+
+        val samples = (ctrlPts.size * 12).coerceIn(24, 360)
+        val outPts = mutableListOf<Point2D>()
+
+        fun basisN(i: Int, k: Int, u: Double): Double {
+            if (k == 0) {
+                val lastSpan = (i == n && abs(u - uEnd) <= 1e-9)
+                return if ((u >= knots[i] && u < knots[i + 1]) || lastSpan) 1.0 else 0.0
+            }
+            var res = 0.0
+            val d1 = knots[i + k] - knots[i]
+            if (d1 > 1e-9) res += ((u - knots[i]) / d1) * basisN(i, k - 1, u)
+            val d2 = knots[i + k + 1] - knots[i + 1]
+            if (d2 > 1e-9) res += ((knots[i + k + 1] - u) / d2) * basisN(i + 1, k - 1, u)
+            return res
+        }
+
+        for (step in 0..samples) {
+            val u = uStart + (uEnd - uStart) * step / samples.toDouble()
+            var numX = 0.0; var numY = 0.0; var den = 0.0
+            for (i in 0..n) {
+                val b = basisN(i, p, u) * weights[i]
+                if (b != 0.0) {
+                    numX += b * ctrlPts[i].x
+                    numY += b * ctrlPts[i].y
+                    den += b
+                }
+            }
+            if (den > 1e-9) {
+                outPts.add(Point2D(numX / den, numY / den))
+            }
+        }
+
+        if (closed && outPts.size >= 3 && hypot(outPts.first().x - outPts.last().x, outPts.first().y - outPts.last().y) > 0.02) {
+            outPts.add(outPts.first())
+        }
+        return if (outPts.size >= 2) outPts else ctrlPts
+    }
+    // === БЛОК 4: СЛОЖНЫЕ ПРИМИТИВЫ (POLYLINE, SPLINE NURBS, ELLIPSE, ВСТАВКИ INSERT) ===
     private fun parseComplexEntity(
         lines: List<String>,
         startIdx: Int,
@@ -239,7 +312,11 @@ object DxfParser {
                 }
             }
             "SPLINE" -> {
-                val ctrlPts = mutableListOf<Point2D>(); val fitPts = mutableListOf<Point2D>()
+                val ctrlPts = mutableListOf<Point2D>()
+                val fitPts = mutableListOf<Point2D>()
+                val knots = mutableListOf<Double>()
+                val weights = mutableListOf<Double>()
+                var degree = 3
                 var cx = 0.0; var hasX = false; var fx = 0.0; var hasFx = false
                 var closed = false; var layer = "0"; var colorCode = 256
                 i += 2
@@ -249,6 +326,9 @@ object DxfParser {
                         "8" -> layer = s.uppercase()
                         "62" -> colorCode = s.toIntOrNull() ?: 256
                         "70" -> closed = ((s.toIntOrNull() ?: 0) and 1) == 1
+                        "71" -> degree = s.toIntOrNull() ?: 3
+                        "40" -> s.toDoubleOrNull()?.let { knots.add(it) }
+                        "41" -> s.toDoubleOrNull()?.let { weights.add(it) }
                         "10" -> { cx = s.toDoubleOrNull() ?: 0.0; hasX = true }
                         "20" -> if (hasX) { ctrlPts.add(Point2D(cx, s.toDoubleOrNull() ?: 0.0)); hasX = false }
                         "11" -> { fx = s.toDoubleOrNull() ?: 0.0; hasFx = true }
@@ -256,27 +336,18 @@ object DxfParser {
                     }
                     i += 2
                 }
-                val pts = if (fitPts.size >= 2) fitPts else ctrlPts
-                if (!isIgnoredLayer(layer) && pts.size >= 2) {
+                if (!isIgnoredLayer(layer)) {
                     val target = if (isEngravingEntity(layer, colorCode)) engraveOut else cutOut
-                    val dense = mutableListOf<Point2D>()
-                    for (k in 0 until pts.size - 1) {
-                        val p0 = pts[(k - 1).coerceAtLeast(0)]; val p1 = pts[k]
-                        val p2 = pts[k + 1]; val p3 = pts[(k + 2).coerceAtMost(pts.size - 1)]
-                        for (step in 0 until 6) {
-                            val t = step / 6.0; val t2 = t * t; val t3 = t2 * t
-                            val bx = 0.5 * ((2 * p1.x) + (-p0.x + p2.x) * t + (2 * p0.x - 5 * p1.x + 4 * p2.x - p3.x) * t2 + (-p0.x + 3 * p1.x - 3 * p2.x + p3.x) * t3)
-                            val by = 0.5 * ((2 * p1.y) + (-p0.y + p2.y) * t + (2 * p0.y - 5 * p1.y + 4 * p2.y - p3.y) * t2 + (-p0.y + 3 * p1.y - 3 * p2.y + p3.y) * t3)
-                            dense.add(Point2D(bx, by))
-                        }
-                    }
-                    dense.add(pts.last())
+                    val dense = if (ctrlPts.size >= 2) {
+                        evaluateNurbsSpline(ctrlPts, knots, weights, degree, closed)
+                    } else fitPts
+
                     for (k in 0 until dense.size - 1) {
                         if (hypot(dense[k + 1].x - dense[k].x, dense[k + 1].y - dense[k].y) > 0.02) {
                             target.add(Seg(dense[k], dense[k + 1]))
                         }
                     }
-                    if (closed && hypot(dense.first().x - dense.last().x, dense.first().y - dense.last().y) > 0.02) {
+                    if (closed && dense.size >= 3 && hypot(dense.first().x - dense.last().x, dense.first().y - dense.last().y) > 0.02) {
                         target.add(Seg(dense.last(), dense.first()))
                     }
                 }
@@ -302,8 +373,8 @@ object DxfParser {
                     var sweep = pEnd - pStart
                     if (sweep <= 0.0) sweep += 2.0 * PI
                     var prevPt: Point2D? = null
-                    for (sIdx in 0..36) {
-                        val t = pStart + sweep * sIdx / 36.0
+                    for (sIdx in 0..48) {
+                        val t = pStart + sweep * sIdx / 48.0
                         val lx = a * cos(t); val ly = b * sin(t)
                         val curPt = Point2D(cx + lx * cos(rot) - ly * sin(rot), cy + lx * sin(rot) + ly * cos(rot))
                         prevPt?.let { p ->
@@ -339,7 +410,7 @@ object DxfParser {
         return i
     }
 
-    // === БЛОК 4: ГЛАВНЫЙ ПАРСЕР ФАЙЛА DXF (С РЕКУРСИВНЫМ РАСКРЫТИЕМ ВЛОЖЕННЫХ БЛОКОВ) ===
+    // === БЛОК 5: ГЛАВНЫЙ ПАРСЕР ФАЙЛА DXF С ТОЧНЫМ ЗЕРКАЛИРОВАНИЕМ ДУГ В INSERT ===
     private fun isSystemOrDimBlock(name: String): Boolean {
         val up = name.uppercase()
         return up.startsWith("*MODEL_SPACE") ||
@@ -348,6 +419,53 @@ object DxfParser {
             up.startsWith("_CAXARROW") ||
             up.startsWith("_ARCHTICK") ||
             up.startsWith("_DOT")
+    }
+
+    private fun transformBlockSegments(
+        segs: List<Seg>,
+        baseX: Double,
+        baseY: Double,
+        ins: PendingInsert,
+        out: MutableList<Seg>
+    ) {
+        val rad = Math.toRadians(ins.rotDeg)
+        val cosA = cos(rad); val sinA = sin(rad)
+        val isMirrored = (ins.scaleX * ins.scaleY) < 0.0
+        val isUniformScale = abs(abs(ins.scaleX) - abs(ins.scaleY)) < 1e-4
+
+        fun xform(pt: Point2D): Point2D {
+            val lx = (pt.x - baseX) * ins.scaleX
+            val ly = (pt.y - baseY) * ins.scaleY
+            return Point2D(ins.insX + lx * cosA - ly * sinA, ins.insY + lx * sinA + ly * cosA)
+        }
+
+        for (seg in segs) {
+            if (!seg.isArc) {
+                val ns = xform(seg.start); val ne = xform(seg.end)
+                if (hypot(ne.x - ns.x, ne.y - ns.y) > 0.02) out.add(Seg(ns, ne))
+            } else if (!isMirrored && isUniformScale) {
+                val ns = xform(seg.start); val ne = xform(seg.end); val nc = xform(seg.center)
+                val nr = seg.radius * abs(ins.scaleX)
+                out.add(Seg(ns, ne, true, nc, nr, seg.ccw, seg.isFullCircle))
+            } else {
+                // При зеркальном отражении или неравномерном масштабе переводим дугу в точные мировые сегменты
+                val a1 = if (seg.isFullCircle) 0.0 else atan2(seg.start.y - seg.center.y, seg.start.x - seg.center.x)
+                var a2 = if (seg.isFullCircle) 2.0 * PI else atan2(seg.end.y - seg.center.y, seg.end.x - seg.center.x)
+                if (!seg.isFullCircle) {
+                    if (seg.ccw && a2 <= a1) a2 += 2.0 * PI
+                    if (!seg.ccw && a2 >= a1) a2 -= 2.0 * PI
+                }
+                val steps = if (seg.isFullCircle) 48 else maxOf(12, (abs(a2 - a1) / (PI / 18.0)).roundToInt())
+                var prev = xform(if (seg.isFullCircle) Point2D(seg.center.x + seg.radius, seg.center.y) else seg.start)
+                for (st in 1..steps) {
+                    val ang = a1 + (a2 - a1) * st / steps.toDouble()
+                    val lp = Point2D(seg.center.x + seg.radius * cos(ang), seg.center.y + seg.radius * sin(ang))
+                    val wp = xform(lp)
+                    if (hypot(wp.x - prev.x, wp.y - prev.y) > 0.02) out.add(Seg(prev, wp))
+                    prev = wp
+                }
+            }
+        }
     }
 
     private fun resolveBlockRecursive(
@@ -363,20 +481,8 @@ object DxfParser {
         for (ins in blk.inserts) {
             val childBlk = blocks[ins.blockName] ?: continue
             val (childCut, childEng) = resolveBlockRecursive(ins.blockName, blocks, depth + 1)
-            val rad = Math.toRadians(ins.rotDeg); val cosA = cos(rad); val sinA = sin(rad)
-            fun xform(pt: Point2D): Point2D {
-                val lx = (pt.x - childBlk.baseX) * ins.scaleX
-                val ly = (pt.y - childBlk.baseY) * ins.scaleY
-                return Point2D(ins.insX + lx * cosA - ly * sinA, ins.insY + lx * sinA + ly * cosA)
-            }
-            fun xformSeg(seg: Seg): Seg {
-                val ns = xform(seg.start); val ne = xform(seg.end); val nc = xform(seg.center)
-                val nr = seg.radius * abs(ins.scaleX)
-                val flipCcw = (ins.scaleX * ins.scaleY) < 0.0
-                return Seg(ns, ne, seg.isArc, nc, nr, if (flipCcw) !seg.ccw else seg.ccw, seg.isFullCircle)
-            }
-            childCut.forEach { totalCut.add(xformSeg(it)) }
-            childEng.forEach { totalEng.add(xformSeg(it)) }
+            transformBlockSegments(childCut, childBlk.baseX, childBlk.baseY, ins, totalCut)
+            transformBlockSegments(childEng, childBlk.baseX, childBlk.baseY, ins, totalEng)
         }
         return totalCut to totalEng
     }
@@ -463,26 +569,14 @@ object DxfParser {
         for (ins in rootInserts) {
             val blk = blocks[ins.blockName] ?: continue
             val (blkCut, blkEng) = resolveBlockRecursive(ins.blockName, blocks)
-            val rad = Math.toRadians(ins.rotDeg); val cosA = cos(rad); val sinA = sin(rad)
-            fun xform(pt: Point2D): Point2D {
-                val lx = (pt.x - blk.baseX) * ins.scaleX
-                val ly = (pt.y - blk.baseY) * ins.scaleY
-                return Point2D(ins.insX + lx * cosA - ly * sinA, ins.insY + lx * sinA + ly * cosA)
-            }
-            fun xformSeg(seg: Seg): Seg {
-                val ns = xform(seg.start); val ne = xform(seg.end); val nc = xform(seg.center)
-                val nr = seg.radius * abs(ins.scaleX)
-                val flipCcw = (ins.scaleX * ins.scaleY) < 0.0
-                return Seg(ns, ne, seg.isArc, nc, nr, if (flipCcw) !seg.ccw else seg.ccw, seg.isFullCircle)
-            }
-            blkCut.forEach { cutSegs.add(xformSeg(it)) }
-            blkEng.forEach { engraveSegs.add(xformSeg(it)) }
+            transformBlockSegments(blkCut, blk.baseX, blk.baseY, ins, cutSegs)
+            transformBlockSegments(blkEng, blk.baseX, blk.baseY, ins, engraveSegs)
         }
 
         return buildPartsFromSegs(cutSegs, engraveSegs, fileName, quantity)
     }
 
-    // === БЛОК 5: СШИВКА ЦЕПОЧЕК (0.85 ММ), АВТОЗАМЫКАНИЕ ДО 1.5 ММ И СКРУГЛЕНИЕ УГЛОВ R0.20 ===
+    // === БЛОК 6: СШИВКА ЦЕПОЧЕК (0.85 ММ), АВТОЗАМЫКАНИЕ ДО 1.5 ММ И СКРУГЛЕНИЕ УГЛОВ R0.20 ===
     private fun isIgnoredLayer(layer: String): Boolean =
         layer == "DEFPOINTS" || layer.contains("DIM") || layer.contains("AXIS") ||
             layer.contains("RAMKA") || layer.contains("FRAME") || layer.contains("TEXT") ||
@@ -592,7 +686,7 @@ object DxfParser {
         return out
     }
 
-    // === БЛОК 6: РАСЧЁТ ГАБАРИТОВ КОНТУРА И СБОРКА ДЕТАЛИ DxfPart ===
+    // === БЛОК 7: РАСЧЁТ ГАБАРИТОВ КОНТУРА И СБОРКА ДЕТАЛИ DxfPart ===
     private data class BBox(val minX: Double, val minY: Double, val maxX: Double, val maxY: Double) {
         val width get() = maxX - minX
         val height get() = maxY - minY
@@ -711,6 +805,7 @@ object DxfParser {
         return resultParts
     }
 }
+
 
 
 
