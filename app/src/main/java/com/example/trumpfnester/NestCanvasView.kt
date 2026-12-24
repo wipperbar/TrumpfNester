@@ -710,7 +710,24 @@ fun NestCanvasBox(
                     }
                     isDraggingOverlapping = false
 
-              // === БЛОК 7: ЖЕСТ ПЕРЕТАСКИВАНИЯ (ТОЛЬКО ПРИ АКТИВНОМ ПЕРЕКЛЮЧАТЕЛЕ В ПОЛНОМ ЭКРАНЕ), РАМКИ И ЗУМА ===
+        // === БЛОК 7: ЖЕСТ ПЕРЕТАСКИВАНИЯ (ТОЛЬКО ПРИ АКТИВНОМ ПЕРЕКЛЮЧАТЕЛЕ В ПОЛНОМ ЭКРАНЕ), РАМКИ И ЗУМА ===
+        fun hasSelectionCollision(list: List<PlacedPart>, selSet: Set<Int>, gapMm: Double): Boolean {
+            for (i in selSet) {
+                if (i !in list.indices || list[i].isGridCut) continue
+                val b1 = getPartBoundsMm(list[i])
+                for (j in list.indices) {
+                    if (j in selSet || list[j].isGridCut) continue
+                    val b2 = getPartBoundsMm(list[j])
+                    if (b1[0] < b2[2] + gapMm && b1[2] > b2[0] - gapMm &&
+                        b1[1] < b2[3] + gapMm && b1[3] > b2[1] - gapMm
+                    ) {
+                        return true
+                    }
+                }
+            }
+            return false
+        }
+
         val dragModifier = Modifier.pointerInput(sW, sH, boxW, boxH) {
             awaitEachGesture {
                 val firstDown = awaitFirstDown(requireUnconsumed = false)
@@ -749,13 +766,13 @@ fun NestCanvasBox(
                         event.changes.forEach { it.consume() }
                     } else if (pressed.size == 1 && !multiTouched) {
                         val ch = pressed.first()
-                        val delta = ch.positionChange()
+                        val delta = ch.position - ch.previousPosition
                         if (delta != Offset.Zero) {
                             if (isDraggingBox) {
                                 selectionEndPx = ch.position; ch.consume()
                             } else if (canDragSelected) {
-                                val dxMm = delta.x / (curZoom * baseScale)
-                                val dyMm = delta.y / (curZoom * baseScale)
+                                val dxMm = (delta.x / (curZoom * baseScale)).toDouble()
+                                val dyMm = (delta.y / (curZoom * baseScale)).toDouble()
                                 val selList = curSelected.filter { it in curParts.indices }
                                 if (selList.isNotEmpty()) {
                                     val updated = curParts.toMutableList()
@@ -766,7 +783,7 @@ fun NestCanvasBox(
                                             y = (p.y + dyMm).coerceIn(0.0, sH.toDouble())
                                         )
                                     }
-                                    isDraggingOverlapping = checkSelectionOverlap(updated, selList.toSet(), currentCfg.partSpacing)
+                                    isDraggingOverlapping = hasSelectionCollision(updated, selList.toSet(), currentCfg.partSpacing)
                                     onPlacedPartsChange(updated)
                                     ch.consume()
                                 }
@@ -805,7 +822,6 @@ fun NestCanvasBox(
                 selectionStartPx = null; selectionEndPx = null
             }
         }
-
 
         // === БЛОК 8: ОТРИСОВКА СТОЛА СТАНКА, КООРДИНАТНОЙ СЕТКИ (250 ММ), ДЕТАЛЕЙ И ДУГ ===
         Canvas(
