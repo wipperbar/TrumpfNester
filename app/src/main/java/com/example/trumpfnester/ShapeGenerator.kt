@@ -5,214 +5,212 @@ import kotlin.math.*
 
 enum class ParametricShapeType(val label: String) {
     RECTANGLE("Прямоугольник"),
-    FLANGE("Круг / Фланец"),
+    FLANGE("Фланец / Кольцо"),
     GUSSET("Косынка"),
     POLYGON("Многоугольник")
 }
 
+enum class CornerTreatment(val label: String) {
+    NONE("Острые углы"),
+    RADIUS("Радиус (R)"),
+    CHAMFER("Фаска (C)")
+}
+
+data class CustomHole(
+    val x: Double,
+    val y: Double,
+    val diameter: Double
+)
+
 object ShapeGenerator {
 
+    private fun buildHoleContours(holes: List<CustomHole>): List<DxfContour> {
+        return holes.filter { it.diameter > 0.1 }.map { h ->
+            val r = h.diameter / 2.0
+            val p = Point2D(h.x + r, h.y)
+            DxfContour(
+                entities = listOf(DxfEntity.Arc(Point2D(h.x, h.y), r, 0.0, 360.0, true, p, p)),
+                isHole = true,
+                isEngraving = false
+            )
+        }
+    }
     fun createRectangle(
         width: Double,
         height: Double,
-        cornerHoleDia: Double = 0.0,
-        cornerHoleOffset: Double = 15.0,
-        centerHoleDia: Double = 0.0,
-        quantity: Int = 1
+        cornerHoleD: Double = 0.0,
+        cornerOffset: Double = 15.0,
+        centerHoleD: Double = 0.0,
+        quantity: Int = 1,
+        cornerTreatment: CornerTreatment = CornerTreatment.NONE,
+        cornerValue: Double = 0.0,
+        customHoles: List<CustomHole> = emptyList()
     ): DxfPart {
-        val contours = mutableListOf<DxfContour>()
+        val w = width.coerceAtLeast(1.0)
+        val h = height.coerceAtLeast(1.0)
+        val maxCut = minOf(w / 2.0 - 0.1, h / 2.0 - 0.1).coerceAtLeast(0.0)
+        val cv = cornerValue.coerceIn(0.0, maxCut)
 
-        if (centerHoleDia > 0.0 && centerHoleDia < minOf(width, height)) {
-            contours.add(makeCircleContour(width / 2.0, height / 2.0, centerHoleDia / 2.0, isHole = true))
+        val outerEntities: List<DxfEntity> = when {
+            cornerTreatment == CornerTreatment.RADIUS && cv > 0.05 -> listOf(
+                DxfEntity.Line(Point2D(cv, 0.0), Point2D(w - cv, 0.0)),
+                DxfEntity.Arc(Point2D(w - cv, cv), cv, 270.0, 360.0, false, Point2D(w - cv, 0.0), Point2D(w, cv)),
+                DxfEntity.Line(Point2D(w, cv), Point2D(w, h - cv)),
+                DxfEntity.Arc(Point2D(w - cv, h - cv), cv, 0.0, 90.0, false, Point2D(w, h - cv), Point2D(w - cv, h)),
+                DxfEntity.Line(Point2D(w - cv, h), Point2D(cv, h)),
+                DxfEntity.Arc(Point2D(cv, h - cv), cv, 90.0, 180.0, false, Point2D(cv, h), Point2D(0.0, h - cv)),
+                DxfEntity.Line(Point2D(0.0, h - cv), Point2D(0.0, cv)),
+                DxfEntity.Arc(Point2D(cv, cv), cv, 180.0, 270.0, false, Point2D(0.0, cv), Point2D(cv, 0.0))
+            )
+            cornerTreatment == CornerTreatment.CHAMFER && cv > 0.05 -> listOf(
+                DxfEntity.Line(Point2D(cv, 0.0), Point2D(w - cv, 0.0)),
+                DxfEntity.Line(Point2D(w - cv, 0.0), Point2D(w, cv)),
+                DxfEntity.Line(Point2D(w, cv), Point2D(w, h - cv)),
+                DxfEntity.Line(Point2D(w, h - cv), Point2D(w - cv, h)),
+                DxfEntity.Line(Point2D(w - cv, h), Point2D(cv, h)),
+                DxfEntity.Line(Point2D(cv, h), Point2D(0.0, h - cv)),
+                DxfEntity.Line(Point2D(0.0, h - cv), Point2D(0.0, cv)),
+                DxfEntity.Line(Point2D(0.0, cv), Point2D(cv, 0.0))
+            )
+            else -> listOf(
+                DxfEntity.Line(Point2D(0.0, 0.0), Point2D(w, 0.0)),
+                DxfEntity.Line(Point2D(w, 0.0), Point2D(w, h)),
+                DxfEntity.Line(Point2D(w, h), Point2D(0.0, h)),
+                DxfEntity.Line(Point2D(0.0, h), Point2D(0.0, 0.0))
+            )
         }
 
-        if (cornerHoleDia > 0.0 && width > 2 * cornerHoleOffset && height > 2 * cornerHoleOffset) {
-            val r = cornerHoleDia / 2.0
-            val pts = listOf(
-                Point2D(cornerHoleOffset, cornerHoleOffset),
-                Point2D(width - cornerHoleOffset, cornerHoleOffset),
-                Point2D(width - cornerHoleOffset, height - cornerHoleOffset),
-                Point2D(cornerHoleOffset, height - cornerHoleOffset)
-            )
-            pts.forEach { p -> contours.add(makeCircleContour(p.x, p.y, r, isHole = true)) }
+        val allHoles = mutableListOf<CustomHole>()
+        if (centerHoleD > 0.1) allHoles.add(CustomHole(w / 2.0, h / 2.0, centerHoleD))
+        if (cornerHoleD > 0.1) {
+            val off = cornerOffset.coerceIn(cornerHoleD / 2.0 + 1.0, minOf(w, h) / 2.0)
+            allHoles.add(CustomHole(off, off, cornerHoleD))
+            allHoles.add(CustomHole(w - off, off, cornerHoleD))
+            allHoles.add(CustomHole(w - off, h - off, cornerHoleD))
+            allHoles.add(CustomHole(off, h - off, cornerHoleD))
         }
+        allHoles.addAll(customHoles)
 
-        val p1 = Point2D(0.0, 0.0)
-        val p2 = Point2D(width, 0.0)
-        val p3 = Point2D(width, height)
-        val p4 = Point2D(0.0, height)
-        contours.add(
-            DxfContour(
-                entities = listOf(
-                    DxfEntity.Line(p1, p2),
-                    DxfEntity.Line(p2, p3),
-                    DxfEntity.Line(p3, p4),
-                    DxfEntity.Line(p4, p1)
-                ),
-                isHole = false
-            )
+        val contours = buildHoleContours(allHoles) + DxfContour(outerEntities, isHole = false)
+        val suffix = when {
+            cornerTreatment == CornerTreatment.RADIUS && cv > 0.05 -> "_R${cv.toInt()}"
+            cornerTreatment == CornerTreatment.CHAMFER && cv > 0.05 -> "_C${cv.toInt()}"
+            else -> ""
+        }
+        return DxfPart("RECT_${w.toInt()}x${h.toInt()}$suffix", contours, w, h, quantity)
+    }
+    fun createFlange(
+        outerD: Double,
+        innerD: Double,
+        boltCount: Int,
+        boltD: Double,
+        pcd: Double,
+        quantity: Int = 1,
+        customHoles: List<CustomHole> = emptyList()
+    ): DxfPart {
+        val rOut = (outerD / 2.0).coerceAtLeast(2.0)
+        val c = Point2D(rOut, rOut)
+        val pOut = Point2D(rOut * 2.0, rOut)
+        val outerContour = DxfContour(
+            entities = listOf(DxfEntity.Arc(c, rOut, 0.0, 360.0, true, pOut, pOut)),
+            isHole = false
         )
 
-        val name = "RECT_${width.toInt()}x${height.toInt()}"
-        return DxfPart(name, contours, width, height, quantity)
-    }
-
-    fun createFlange(
-        outerDia: Double,
-        innerDia: Double = 0.0,
-        boltCount: Int = 0,
-        boltDia: Double = 0.0,
-        pcdDia: Double = 0.0,
-        quantity: Int = 1
-    ): DxfPart {
-        val rOut = outerDia / 2.0
-        val contours = mutableListOf<DxfContour>()
-
-        if (innerDia > 0.0 && innerDia < outerDia) {
-            contours.add(makeCircleContour(rOut, rOut, innerDia / 2.0, isHole = true))
+        val allHoles = mutableListOf<CustomHole>()
+        if (innerD > 0.1 && innerD < outerD - 1.0) {
+            allHoles.add(CustomHole(rOut, rOut, innerD))
         }
-
-        if (boltCount > 0 && boltDia > 0.0 && pcdDia > 0.0 && pcdDia < outerDia) {
-            val rPcd = pcdDia / 2.0
-            val rBolt = boltDia / 2.0
+        if (boltCount > 0 && boltD > 0.1 && pcd > 0.1) {
+            val rPcd = pcd / 2.0
             for (i in 0 until boltCount) {
-                val angle = 2.0 * PI * i / boltCount
-                val bx = rOut + rPcd * cos(angle)
-                val by = rOut + rPcd * sin(angle)
-                contours.add(makeCircleContour(bx, by, rBolt, isHole = true))
+                val ang = 2.0 * PI * i / boltCount
+                allHoles.add(CustomHole(rOut + rPcd * cos(ang), rOut + rPcd * sin(ang), boltD))
             }
         }
-
-        contours.add(makeCircleContour(rOut, rOut, rOut, isHole = false))
-        val name = if (innerDia > 0.0) "FLANGE_${outerDia.toInt()}_${innerDia.toInt()}" else "DISK_${outerDia.toInt()}"
-        return DxfPart(name, contours, outerDia, outerDia, quantity)
+        allHoles.addAll(customHoles)
+        val contours = buildHoleContours(allHoles) + outerContour
+        return DxfPart("FLANGE_D${outerD.toInt()}", contours, outerD, outerD, quantity)
     }
 
     fun createGusset(
-        width: Double,
-        height: Double,
-        holeDia: Double = 0.0,
-        quantity: Int = 1
+        cathetX: Double,
+        cathetY: Double,
+        holeD: Double = 0.0,
+        quantity: Int = 1,
+        cornerTreatment: CornerTreatment = CornerTreatment.NONE,
+        cornerValue: Double = 0.0,
+        customHoles: List<CustomHole> = emptyList()
     ): DxfPart {
-        val contours = mutableListOf<DxfContour>()
-        if (holeDia > 0.0) {
-            contours.add(makeCircleContour(width / 3.0, height / 3.0, holeDia / 2.0, isHole = true))
-        }
-
-        val p1 = Point2D(0.0, 0.0)
-        val p2 = Point2D(width, 0.0)
-        val p3 = Point2D(0.0, height)
-        contours.add(
-            DxfContour(
-                entities = listOf(
-                    DxfEntity.Line(p1, p2),
-                    DxfEntity.Line(p2, p3),
-                    DxfEntity.Line(p3, p1)
-                ),
-                isHole = false
+        val x = cathetX.coerceAtLeast(5.0)
+        val y = cathetY.coerceAtLeast(5.0)
+        val cv = cornerValue.coerceIn(0.0, minOf(x, y) / 3.0)
+        val outerEntities: List<DxfEntity> = when {
+            cornerTreatment == CornerTreatment.RADIUS && cv > 0.05 -> listOf(
+                DxfEntity.Line(Point2D(cv, 0.0), Point2D(x, 0.0)),
+                DxfEntity.Line(Point2D(x, 0.0), Point2D(0.0, y)),
+                DxfEntity.Line(Point2D(0.0, y), Point2D(0.0, cv)),
+                DxfEntity.Arc(Point2D(cv, cv), cv, 180.0, 270.0, false, Point2D(0.0, cv), Point2D(cv, 0.0))
             )
-        )
-        return DxfPart("KOSYNKA_${width.toInt()}x${height.toInt()}", contours, width, height, quantity)
+            cornerTreatment == CornerTreatment.CHAMFER && cv > 0.05 -> listOf(
+                DxfEntity.Line(Point2D(cv, 0.0), Point2D(x, 0.0)),
+                DxfEntity.Line(Point2D(x, 0.0), Point2D(0.0, y)),
+                DxfEntity.Line(Point2D(0.0, y), Point2D(0.0, cv)),
+                DxfEntity.Line(Point2D(0.0, cv), Point2D(cv, 0.0))
+            )
+            else -> listOf(
+                DxfEntity.Line(Point2D(0.0, 0.0), Point2D(x, 0.0)),
+                DxfEntity.Line(Point2D(x, 0.0), Point2D(0.0, y)),
+                DxfEntity.Line(Point2D(0.0, y), Point2D(0.0, 0.0))
+            )
+        }
+        val allHoles = mutableListOf<CustomHole>()
+        if (holeD > 0.1) allHoles.add(CustomHole(x * 0.3, y * 0.3, holeD))
+        allHoles.addAll(customHoles)
+        return DxfPart("GUSSET_${x.toInt()}x${y.toInt()}", buildHoleContours(allHoles) + DxfContour(outerEntities, false), x, y, quantity)
     }
 
     fun createPolygon(
         sides: Int,
-        outerDia: Double,
-        centerHoleDia: Double = 0.0,
-        quantity: Int = 1
+        outerD: Double,
+        holeD: Double = 0.0,
+        quantity: Int = 1,
+        customHoles: List<CustomHole> = emptyList()
     ): DxfPart {
-        val n = sides.coerceIn(3, 64)
-        val r = outerDia / 2.0
-        val rawPts = (0 until n).map { i ->
-            val ang = 2.0 * PI * i / n - PI / 2.0
-            Point2D(r * cos(ang), r * sin(ang))
+        val n = sides.coerceIn(3, 24)
+        val r = (outerD / 2.0).coerceAtLeast(2.0)
+        val pts = (0 until n).map { i ->
+            val ang = 2.0 * PI * i / n
+            Point2D(r + r * cos(ang), r + r * sin(ang))
         }
-
-        val minX = rawPts.minOf { it.x }
-        val minY = rawPts.minOf { it.y }
-        val maxX = rawPts.maxOf { it.x }
-        val maxY = rawPts.maxOf { it.y }
-
-        val pts = rawPts.map { Point2D(it.x - minX, it.y - minY) }
-        val contours = mutableListOf<DxfContour>()
-
-        if (centerHoleDia > 0.0 && centerHoleDia < outerDia * 0.8) {
-            contours.add(makeCircleContour(-minX, -minY, centerHoleDia / 2.0, isHole = true))
-        }
-
-        val lines = (0 until n).map { i ->
-            DxfEntity.Line(pts[i], pts[(i + 1) % n])
-        }
-        contours.add(DxfContour(lines, isHole = false))
-
-        return DxfPart("POLY${n}_D${outerDia.toInt()}", contours, maxX - minX, maxY - minY, quantity)
-    }
-    private fun makeCircleContour(cx: Double, cy: Double, r: Double, isHole: Boolean): DxfContour {
-        val startPt = Point2D(cx + r, cy)
-        return DxfContour(
-            entities = listOf(
-                DxfEntity.Arc(
-                    center = Point2D(cx, cy),
-                    radius = r,
-                    startAngleDeg = 0.0,
-                    endAngleDeg = 360.0,
-                    isFullCircle = true,
-                    start = startPt,
-                    end = startPt
-                )
-            ),
-            isHole = isHole
-        )
+        val lines = (0 until n).map { i -> DxfEntity.Line(pts[i], pts[(i + 1) % n]) }
+        val allHoles = mutableListOf<CustomHole>()
+        if (holeD > 0.1) allHoles.add(CustomHole(r, r, holeD))
+        allHoles.addAll(customHoles)
+        return DxfPart("POLY${n}_D${outerD.toInt()}", buildHoleContours(allHoles) + DxfContour(lines, false), outerD, outerD, quantity)
     }
 
     fun exportToDxf(part: DxfPart): String {
         val sb = StringBuilder()
         fun f(v: Double) = String.format(Locale.US, "%.4f", v)
-
-        sb.appendLine("0")
-        sb.appendLine("SECTION")
-        sb.appendLine("2")
-        sb.appendLine("ENTITIES")
-
-        part.contours.forEach { contour ->
-            contour.entities.forEach { entity ->
-                when (entity) {
+        sb.appendLine("0\nSECTION\n2\nENTITIES")
+        part.contours.forEach { c ->
+            val layer = if (c.isEngraving) "ENGRAVE" else "0"
+            c.entities.forEach { e ->
+                when (e) {
                     is DxfEntity.Line -> {
-                        sb.appendLine("0")
-                        sb.appendLine("LINE")
-                        sb.appendLine("8")
-                        sb.appendLine("0")
-                        sb.appendLine("10")
-                        sb.appendLine(f(entity.start.x))
-                        sb.appendLine("20")
-                        sb.appendLine(f(entity.start.y))
-                        sb.appendLine("11")
-                        sb.appendLine(f(entity.end.x))
-                        sb.appendLine("21")
-                        sb.appendLine(f(entity.end.y))
+                        sb.appendLine("0\nLINE\n8\n$layer\n10\n${f(e.start.x)}\n20\n${f(e.start.y)}\n11\n${f(e.end.x)}\n21\n${f(e.end.y)}")
                     }
                     is DxfEntity.Arc -> {
-                        if (entity.isFullCircle) {
-                            sb.appendLine("0")
-                            sb.appendLine("CIRCLE")
-                            sb.appendLine("8")
-                            sb.appendLine("0")
-                            sb.appendLine("10")
-                            sb.appendLine(f(entity.center.x))
-                            sb.appendLine("20")
-                            sb.appendLine(f(entity.center.y))
-                            sb.appendLine("40")
-                            sb.appendLine(f(entity.radius))
+                        if (e.isFullCircle) {
+                            sb.appendLine("0\nCIRCLE\n8\n$layer\n10\n${f(e.center.x)}\n20\n${f(e.center.y)}\n40\n${f(e.radius)}")
+                        } else {
+                            sb.appendLine("0\nARC\n8\n$layer\n10\n${f(e.center.x)}\n20\n${f(e.center.y)}\n40\n${f(e.radius)}\n50\n${f(e.startAngleDeg)}\n51\n${f(e.endAngleDeg)}")
                         }
                     }
                 }
             }
         }
-
-        sb.appendLine("0")
-        sb.appendLine("ENDSEC")
-        sb.appendLine("0")
-        sb.appendLine("EOF")
+        sb.appendLine("0\nENDSEC\n0\nEOF")
         return sb.toString()
     }
 }
