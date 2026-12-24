@@ -24,11 +24,13 @@ import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.unit.dp
 import java.util.Locale
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
+// === БЛОК 1: РАСЧЁТ ГАБАРИТОВ ДЕТАЛИ И ПОЛИГОНОВ КОНТУРА ===
 fun getPartBoundsMm(p: PlacedPart): List<Double> {
     val rad = Math.toRadians(p.rotationAngle)
     val cosA = cos(rad)
@@ -84,6 +86,7 @@ private fun isPointInPolygon(px: Double, py: Double, poly: List<Point2D>): Boole
     }
     return inside
 }
+// === БЛОК 2: ШТРИХОВКА ВНУТРИ КОНТУРА И ПЕРЕВОД КОНТУРА В ГРАВИРОВКУ ===
 fun buildHatchForTargetContour(
     part: DxfPart,
     targetContour: DxfContour,
@@ -200,7 +203,7 @@ fun toggleContourEngravingAtPoint(placed: PlacedPart, sheetX: Double, sheetY: Do
     updated[bestIdx] = cur.copy(isEngraving = !cur.isEngraving)
     return placed.copy(part = placed.part.copy(contours = updated))
 }
-
+// === БЛОК 3: ПАНЕЛЬ УПРАВЛЕНИЯ ВЫДЕЛЕННОЙ ДЕТАЛЬЮ ИЛИ РЯДОМ ===
 @Composable
 fun SelectedPartControls(
     placedParts: List<PlacedPart>,
@@ -340,6 +343,7 @@ fun SelectedPartControls(
         }
     }
 }
+// === БЛОК 4: ХОЛСТ ЛИСТА РАСКРОЯ И ОБРАБОТКА ЖЕСТОВ ===
 @Composable
 fun NestCanvasBox(
     modifier: Modifier,
@@ -417,7 +421,7 @@ fun NestCanvasBox(
                         selectionBoxStart = Offset(startSheetX, startSheetY)
                         selectionBoxEnd = Offset(startSheetX, startSheetY)
                     }
-
+                    // === БЛОК 5: ЗУМ, ДОЛГОЕ НАЖАТИЕ И ПЕРЕМЕЩЕНИЕ ДЕТАЛЕЙ С МАГНИТОМ ===
                     do {
                         val event = awaitPointerEvent()
                         val activePointers = event.changes.count { it.pressed }
@@ -524,7 +528,7 @@ fun NestCanvasBox(
                             }
                         }
                     } while (event.changes.any { it.pressed })
-
+                    // === БЛОК 6: ОДИНОЧНЫЕ НАЖАТИЯ, ВЫДЕЛЕНИЕ РАМКОЙ, ШТРИХОВКА И ГРАВИРОВКА ===
                     snapTargetMm = null
 
                     if (boxSelectMode && selectionBoxStart != null && selectionBoxEnd != null) {
@@ -578,6 +582,7 @@ fun NestCanvasBox(
                 }
             }
     ) {
+        // === БЛОК 7: ОТРИСОВКА ЛИСТА, ДЕТАЛЕЙ И ДУГ ПРИ ПОВОРОТЕ НА 90/45 ГРАДУСОВ ===
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
@@ -636,31 +641,40 @@ fun NestCanvasBox(
                                 pathEffect = dashEffect
                             )
                             is DxfEntity.Arc -> {
+                                val screenCenter = transform(entity.center.x, entity.center.y)
+                                val rPx = (entity.radius * scale).toFloat()
                                 if (entity.isFullCircle) {
                                     drawCircle(
                                         color = strokeColor,
-                                        radius = (entity.radius * scale).toFloat(),
-                                        center = transform(entity.center.x, entity.center.y),
+                                        radius = rPx,
+                                        center = screenCenter,
                                         style = Stroke(width = lineStroke, pathEffect = dashEffect)
                                     )
                                 } else {
-                                    val sweep = ((entity.endAngleDeg - entity.startAngleDeg + 360.0) % 360.0).toFloat()
-                                    val topLeft = transform(entity.center.x - entity.radius, entity.center.y - entity.radius)
-                                    val d = (entity.radius * 2 * scale).toFloat()
+                                    val pStartPx = transform(entity.start.x, entity.start.y)
+                                    val pEndPx = transform(entity.end.x, entity.end.y)
+                                    val startDeg = Math.toDegrees(atan2((pStartPx.y - screenCenter.y).toDouble(), (pStartPx.x - screenCenter.x).toDouble())).toFloat()
+                                    val endDeg = Math.toDegrees(atan2((pEndPx.y - screenCenter.y).toDouble(), (pEndPx.x - screenCenter.x).toDouble())).toFloat()
+                                    val isMirrored = placed.mirrorX xor placed.mirrorY
+                                    val sweep = if (!isMirrored) {
+                                        ((endDeg - startDeg + 360f) % 360f)
+                                    } else {
+                                        -((startDeg - endDeg + 360f) % 360f)
+                                    }
                                     drawArc(
                                         color = strokeColor,
-                                        startAngle = (entity.startAngleDeg + placed.rotationAngle).toFloat(),
+                                        startAngle = startDeg,
                                         sweepAngle = sweep,
                                         useCenter = false,
-                                        topLeft = topLeft,
-                                        size = Size(d, d),
+                                        topLeft = Offset(screenCenter.x - rPx, screenCenter.y - rPx),
+                                        size = Size(rPx * 2f, rPx * 2f),
                                         style = Stroke(width = lineStroke, pathEffect = dashEffect)
                                     )
                                 }
                             }
                         }
                     }
-
+                    // === БЛОК 8: ОТРИСОВКА ВРЕЗОК, ПЕРЕКРЕСТИЯ ВЫДЕЛЕНИЯ И МАГНИТА ===
                     if (showLeadIns && !placed.isGridCut && !contour.isEngraving && contour.entities.isNotEmpty()) {
                         val first = contour.entities.first()
                         val startPt = first.start
@@ -715,6 +729,7 @@ fun NestCanvasBox(
             }
         }
 
+        // === БЛОК 9: ПАНЕЛЬ КНОПОК ИНСТРУМЕНТОВ НА ХОЛСТЕ ===
         Column(
             modifier = Modifier.align(Alignment.TopEnd).padding(6.dp),
             horizontalAlignment = Alignment.End,
@@ -798,6 +813,7 @@ fun NestCanvasBox(
             }
         }
 
+        // === БЛОК 10: ВСПЛЫВАЮЩЕЕ МЕНЮ ПО ДОЛГОМУ НАЖАТИЮ НА ДЕТАЛЬ ===
         DropdownMenu(
             expanded = longPressMenuPartIndex in placedParts.indices,
             onDismissRequest = { longPressMenuPartIndex = -1 }
@@ -867,6 +883,5 @@ fun NestCanvasBox(
         }
     }
 }
-
 
 
