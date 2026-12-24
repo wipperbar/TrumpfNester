@@ -24,7 +24,6 @@ import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.unit.dp
 import java.util.Locale
 import kotlin.math.abs
-import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.roundToInt
@@ -582,7 +581,8 @@ fun NestCanvasBox(
                 }
             }
     ) {
-        // === БЛОК 7: ОТРИСОВКА ЛИСТА, ДЕТАЛЕЙ И ДУГ ПРИ ПОВОРОТЕ НА 90/45 ГРАДУСОВ ===
+
+        // === БЛОК 7: ОТРИСОВКА ЛИСТА, ДЕТАЛЕЙ И ДУГ ===
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
@@ -651,20 +651,32 @@ fun NestCanvasBox(
                                         style = Stroke(width = lineStroke, pathEffect = dashEffect)
                                     )
                                 } else {
-                                    val pStartPx = transform(entity.start.x, entity.start.y)
-                                    val pEndPx = transform(entity.end.x, entity.end.y)
-                                    val startDeg = Math.toDegrees(atan2((pStartPx.y - screenCenter.y).toDouble(), (pStartPx.x - screenCenter.x).toDouble())).toFloat()
-                                    val endDeg = Math.toDegrees(atan2((pEndPx.y - screenCenter.y).toDouble(), (pEndPx.x - screenCenter.x).toDouble())).toFloat()
-                                    val isMirrored = placed.mirrorX xor placed.mirrorY
-                                    val sweep = if (!isMirrored) {
-                                        ((endDeg - startDeg + 360f) % 360f)
-                                    } else {
-                                        -((startDeg - endDeg + 360f) % 360f)
+                                    val baseSweep = ((entity.endAngleDeg - entity.startAngleDeg + 360.0) % 360.0).toFloat()
+                                    val baseStart = entity.startAngleDeg.toFloat()
+                                    val finalStart: Float
+                                    val finalSweep: Float
+                                    when {
+                                        !placed.mirrorX && !placed.mirrorY -> {
+                                            finalStart = baseStart + placed.rotationAngle.toFloat()
+                                            finalSweep = baseSweep
+                                        }
+                                        placed.mirrorX && placed.mirrorY -> {
+                                            finalStart = baseStart + 180f + placed.rotationAngle.toFloat()
+                                            finalSweep = baseSweep
+                                        }
+                                        placed.mirrorX -> {
+                                            finalStart = (180f - baseStart) + placed.rotationAngle.toFloat()
+                                            finalSweep = -baseSweep
+                                        }
+                                        else -> {
+                                            finalStart = (-baseStart) + placed.rotationAngle.toFloat()
+                                            finalSweep = -baseSweep
+                                        }
                                     }
                                     drawArc(
                                         color = strokeColor,
-                                        startAngle = startDeg,
-                                        sweepAngle = sweep,
+                                        startAngle = finalStart,
+                                        sweepAngle = finalSweep,
                                         useCenter = false,
                                         topLeft = Offset(screenCenter.x - rPx, screenCenter.y - rPx),
                                         size = Size(rPx * 2f, rPx * 2f),
@@ -674,6 +686,7 @@ fun NestCanvasBox(
                             }
                         }
                     }
+
                     // === БЛОК 8: ОТРИСОВКА ВРЕЗОК, ПЕРЕКРЕСТИЯ ВЫДЕЛЕНИЯ И МАГНИТА ===
                     if (showLeadIns && !placed.isGridCut && !contour.isEngraving && contour.entities.isNotEmpty()) {
                         val first = contour.entities.first()
@@ -883,5 +896,3 @@ fun NestCanvasBox(
         }
     }
 }
-
-
