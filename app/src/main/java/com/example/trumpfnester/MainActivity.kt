@@ -20,6 +20,8 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import java.util.Locale
 
 class MainActivity : ComponentActivity() {
@@ -48,7 +50,6 @@ fun NesterScreen() {
     var thicknessMenuExpanded by remember { mutableStateOf(false) }
     var edgeMargin by remember { mutableStateOf("10") }
     var partSpacing by remember { mutableStateOf("5") }
-
     var showTechSettings by remember { mutableStateOf(false) }
     var kerfCorrection by remember { mutableStateOf(false) }
     var filmEvaporation by remember { mutableStateOf(false) }
@@ -67,6 +68,10 @@ fun NesterScreen() {
     var autoRotateEconomy by remember { mutableStateOf(true) }
     var nestInScrapWindows by remember { mutableStateOf(true) }
     var markingMode by remember { mutableStateOf(MarkingMode.ENGRAVING) }
+    var nestAlignment by remember { mutableStateOf(NestAlignment.BOTTOM_LEFT) }
+    var nestOrientation by remember { mutableStateOf(NestOrientation.AUTO) }
+    var alignMenuExpanded by remember { mutableStateOf(false) }
+    var orientMenuExpanded by remember { mutableStateOf(false) }
     var gridStepMm by remember { mutableStateOf("500") }
 
     var libraryParts by remember { mutableStateOf<List<DxfPart>>(emptyList()) }
@@ -75,6 +80,8 @@ fun NesterScreen() {
 
     var activeNestParts by remember { mutableStateOf<List<DxfPart>>(emptyList()) }
     var placedParts by remember { mutableStateOf<List<PlacedPart>>(emptyList()) }
+    var unplacedPartsCount by remember { mutableIntStateOf(0) }
+    var isNestingRunning by remember { mutableStateOf(false) }
     var undoStack by remember { mutableStateOf<List<List<PlacedPart>>>(emptyList()) }
     var redoStack by remember { mutableStateOf<List<List<PlacedPart>>>(emptyList()) }
 
@@ -87,12 +94,13 @@ fun NesterScreen() {
     var multiSelectTapMode by remember { mutableStateOf(false) }
     var boxSelectMode by remember { mutableStateOf(false) }
     var hatchTapMode by remember { mutableStateOf(false) }
+    var contourEngraveMode by remember { mutableStateOf(false) }
+    var showLeadIns by remember { mutableStateOf(false) }
 
     var showSnapDistanceDialog by remember { mutableStateOf(false) }
     var showDeleteChoiceDialog by remember { mutableStateOf(false) }
     var deleteTargetPartIndex by remember { mutableIntStateOf(-1) }
     var generatedPartForDxf by remember { mutableStateOf<DxfPart?>(null) }
-
     fun applyPlacedPartsWithHistory(next: List<PlacedPart>) {
         if (next != placedParts) {
             undoStack = (undoStack + listOf(placedParts)).takeLast(30)
@@ -120,6 +128,7 @@ fun NesterScreen() {
             selectedIndices = emptySet()
         }
     }
+
     fun parseNum(text: String, fallback: Double): Double =
         text.replace(',', '.').trim().toDoubleOrNull() ?: fallback
 
@@ -146,21 +155,35 @@ fun NesterScreen() {
         loadType = loadType,
         autoRotateForEconomy = autoRotateEconomy,
         nestInScrapWindows = nestInScrapWindows,
-        markingMode = markingMode
+        markingMode = markingMode,
+        nestAlignment = nestAlignment,
+        nestOrientation = nestOrientation
     )
 
     val sW = parseNum(sheetW, 2500.0).toFloat().takeIf { it > 0f } ?: 2500f
     val sH = parseNum(sheetH, 1250.0).toFloat().takeIf { it > 0f } ?: 1250f
     val currentCfg = buildConfig()
 
-    LaunchedEffect(sheetW, sheetH, edgeMargin, partSpacing, activeNestParts, autoRotateEconomy, nestInScrapWindows) {
+    LaunchedEffect(
+        sheetW, sheetH, edgeMargin, partSpacing, activeNestParts,
+        autoRotateEconomy, nestInScrapWindows, nestAlignment, nestOrientation
+    ) {
         selectedIndices = emptySet()
         if (activeNestParts.isNotEmpty()) {
-            placedParts = NesterEngine.nest(activeNestParts, buildConfig())
+            isNestingRunning = true
+            val cfgSnap = buildConfig()
+            val partsSnap = activeNestParts.toList()
+            val res = withContext(Dispatchers.Default) {
+                NesterEngine.nestWithStats(partsSnap, cfgSnap)
+            }
+            placedParts = res.placedParts
+            unplacedPartsCount = res.unplacedCount
             undoStack = emptyList()
             redoStack = emptyList()
+            isNestingRunning = false
         } else if (selectedTab == 0) {
             placedParts = emptyList()
+            unplacedPartsCount = 0
             undoStack = emptyList()
             redoStack = emptyList()
         }
@@ -169,7 +192,6 @@ fun NesterScreen() {
     LaunchedEffect(currentCfg, placedParts) {
         rawLstCodeText = ""
     }
-
     val cadPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         uri?.let {
             var realName = "part_${libraryParts.size + 1}.dxf"
@@ -219,6 +241,7 @@ fun NesterScreen() {
                     libraryQtyInputs = newQ; librarySpacingInputs = newS
                     activeNestParts = emptyList()
                     placedParts = parsed.placedParts
+                    unplacedPartsCount = 0
                     undoStack = emptyList(); redoStack = emptyList()
                     loadedLstFileName = realName
                     rawLstCodeText = rawText
@@ -232,6 +255,7 @@ fun NesterScreen() {
             }
         }
     }
+
     val dxfExporter = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri: Uri? ->
         uri?.let {
             generatedPartForDxf?.let { part ->
@@ -265,7 +289,6 @@ fun NesterScreen() {
             Toast.makeText(context, "Сохранено для станка: $baseProgName.lst", Toast.LENGTH_SHORT).show()
         }
     }
-
     fun toggleMirrorPart(idx: Int, axisX: Boolean) {
         if (idx !in placedParts.indices) return
         val cur = placedParts[idx]
@@ -279,6 +302,32 @@ fun NesterScreen() {
             y = (updated.y + shiftY).coerceIn(0.0, sH.toDouble())
         )
         applyPlacedPartsWithHistory(placedParts.toMutableList().apply { this[idx] = finalPart })
+    }
+
+    fun duplicateSelectedParts() {
+        val valid = selectedIndices.filter { it in placedParts.indices && !placedParts[it].isGridCut }
+        if (valid.isEmpty()) return
+        val boundsList = valid.map { getPartBoundsMm(placedParts[it]) }
+        val gMinX = boundsList.minOf { it[0] }; val gMinY = boundsList.minOf { it[1] }
+        val gMaxX = boundsList.maxOf { it[2] }; val gMaxY = boundsList.maxOf { it[3] }
+        val groupW = (gMaxX - gMinX) + currentCfg.partSpacing
+        val groupH = (gMaxY - gMinY) + currentCfg.partSpacing
+
+        val canShiftRight = gMaxX + groupW <= sW - currentCfg.edgeMargin + 0.1
+        val dx = if (canShiftRight) groupW else 0.0
+        val dy = if (canShiftRight) 0.0 else if (gMinY - groupH >= currentCfg.edgeMargin - 0.1) -groupH else groupH
+
+        val startNewIdx = placedParts.size
+        val copies = valid.map { idx ->
+            val p = placedParts[idx]
+            p.copy(
+                x = (p.x + dx).coerceIn(0.0, sW.toDouble()),
+                y = (p.y + dy).coerceIn(0.0, sH.toDouble())
+            )
+        }
+        applyPlacedPartsWithHistory(placedParts + copies)
+        selectedIndices = (startNewIdx until (startNewIdx + copies.size)).toSet()
+        Toast.makeText(context, "Скопировано: ${copies.size} дет.", Toast.LENGTH_SHORT).show()
     }
 
     fun snapSelectedGroupByDistance(distMm: Double, direction: String) {
@@ -334,16 +383,8 @@ fun NesterScreen() {
                     Text("Автор: Василий Трумпф", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.secondary)
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    FilledTonalButton(
-                        onClick = { undoAction() },
-                        enabled = undoStack.isNotEmpty(),
-                        contentPadding = PaddingValues(horizontal = 10.dp)
-                    ) { Text("↶") }
-                    FilledTonalButton(
-                        onClick = { redoAction() },
-                        enabled = redoStack.isNotEmpty(),
-                        contentPadding = PaddingValues(horizontal = 10.dp)
-                    ) { Text("↷") }
+                    FilledTonalButton(onClick = { undoAction() }, enabled = undoStack.isNotEmpty(), contentPadding = PaddingValues(horizontal = 10.dp)) { Text("↶") }
+                    FilledTonalButton(onClick = { redoAction() }, enabled = redoStack.isNotEmpty(), contentPadding = PaddingValues(horizontal = 10.dp)) { Text("↷") }
                 }
             }
 
@@ -403,18 +444,60 @@ fun NesterScreen() {
                     trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = thicknessMenuExpanded) },
                     modifier = Modifier.menuAnchor().fillMaxWidth()
                 )
-                ExposedDropdownMenu(
-                    expanded = thicknessMenuExpanded,
-                    onDismissRequest = { thicknessMenuExpanded = false }
-                ) {
+                ExposedDropdownMenu(expanded = thicknessMenuExpanded, onDismissRequest = { thicknessMenuExpanded = false }) {
                     availableThicknesses.forEach { thickItem ->
                         DropdownMenuItem(
                             text = { Text("$thickItem мм") },
-                            onClick = {
-                                thickness = thickItem
-                                thicknessMenuExpanded = false
-                            }
+                            onClick = { thickness = thickItem; thicknessMenuExpanded = false }
                         )
+                    }
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ExposedDropdownMenuBox(
+                    expanded = alignMenuExpanded,
+                    onExpandedChange = { alignMenuExpanded = !alignMenuExpanded },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    OutlinedTextField(
+                        value = nestAlignment.label,
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("Прижатие") },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = alignMenuExpanded) },
+                        modifier = Modifier.menuAnchor().fillMaxWidth()
+                    )
+                    ExposedDropdownMenu(expanded = alignMenuExpanded, onDismissRequest = { alignMenuExpanded = false }) {
+                        NestAlignment.entries.forEach { al ->
+                            DropdownMenuItem(
+                                text = { Text(al.label) },
+                                onClick = { nestAlignment = al; alignMenuExpanded = false }
+                            )
+                        }
+                    }
+                }
+
+                ExposedDropdownMenuBox(
+                    expanded = orientMenuExpanded,
+                    onExpandedChange = { orientMenuExpanded = !orientMenuExpanded },
+                    modifier = Modifier.weight(1f)
+                ) {
+                    OutlinedTextField(
+                        value = nestOrientation.label,
+                        onValueChange = {},
+                        readOnly = true,
+                        label = { Text("Ориентация") },
+                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = orientMenuExpanded) },
+                        modifier = Modifier.menuAnchor().fillMaxWidth()
+                    )
+                    ExposedDropdownMenu(expanded = orientMenuExpanded, onDismissRequest = { orientMenuExpanded = false }) {
+                        NestOrientation.entries.forEach { or ->
+                            DropdownMenuItem(
+                                text = { Text(or.label) },
+                                onClick = { nestOrientation = or; orientMenuExpanded = false }
+                            )
+                        }
                     }
                 }
             }
@@ -553,6 +636,7 @@ fun NesterScreen() {
                     onClick = {
                         activeNestParts = emptyList()
                         applyPlacedPartsWithHistory(emptyList())
+                        unplacedPartsCount = 0
                         selectedIndices = emptySet()
                         loadedLstFileName = null; zoomScale = 1f; panOffset = Offset.Zero
                     },
@@ -639,7 +723,9 @@ fun NesterScreen() {
                                                 val q = qtyStr.toIntOrNull()?.coerceAtLeast(1) ?: 1
                                                 if (spcStr.isNotBlank()) partSpacing = spcStr
                                                 if (selectedTab == 1 && placedParts.isNotEmpty()) {
-                                                    applyPlacedPartsWithHistory(placedParts + NesterEngine.nest(listOf(libPart.copy(quantity = q)), buildConfig()))
+                                                    val res = NesterEngine.nestWithStats(listOf(libPart.copy(quantity = q)), buildConfig())
+                                                    applyPlacedPartsWithHistory(placedParts + res.placedParts)
+                                                    unplacedPartsCount += res.unplacedCount
                                                 } else {
                                                     val existingIdx = activeNestParts.indexOfFirst { it.name == libPart.name }
                                                     activeNestParts = if (existingIdx != -1) {
@@ -666,9 +752,21 @@ fun NesterScreen() {
                         ?: "${placedParts.firstOrNull { !it.isGridCut }?.part?.name ?: "nest"}_${currentCfg.getTrumpfTechTable().take(5)}"
                     lstSaver.launch("$baseName.lst")
                 },
-                enabled = placedParts.isNotEmpty(),
+                enabled = placedParts.isNotEmpty() && !isNestingRunning,
                 modifier = Modifier.fillMaxWidth()
-            ) { Text("Выгрузить .LST (${placedParts.count { !it.isGridCut }} дет. на листе)") }
+            ) {
+                val placedReal = placedParts.count { !it.isGridCut }
+                Text(if (isNestingRunning) "Выполняется раскладка..." else "Выгрузить .LST ($placedReal дет. на листе)")
+            }
+
+            val placedRealCount = placedParts.count { !it.isGridCut }
+            if (placedRealCount > 0 || unplacedPartsCount > 0) {
+                Text(
+                    text = "Вместилось в лист: $placedRealCount дет. | Не вместилось: $unplacedPartsCount дет.",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = if (unplacedPartsCount > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
+                )
+            }
 
             NestCanvasBox(
                 modifier = Modifier.fillMaxWidth().height(290.dp),
@@ -679,10 +777,13 @@ fun NesterScreen() {
                 multiSelectTapMode = multiSelectTapMode, onMultiSelectTapModeChange = { multiSelectTapMode = it },
                 boxSelectMode = boxSelectMode, onBoxSelectModeChange = { boxSelectMode = it },
                 hatchTapMode = hatchTapMode, onHatchTapModeChange = { hatchTapMode = it },
+                contourEngraveMode = contourEngraveMode, onContourEngraveModeChange = { contourEngraveMode = it },
+                showLeadIns = showLeadIns, onShowLeadInsChange = { showLeadIns = it },
                 zoomScale = zoomScale, onZoomScaleChange = { zoomScale = it },
                 panOffset = panOffset, onPanOffsetChange = { panOffset = it },
                 onOpenFullScreen = { isFullScreenCanvas = true },
                 onOpenSnapDialog = { showSnapDistanceDialog = true },
+                onDuplicateSelected = ::duplicateSelectedParts,
                 onRequestDeletePart = { deleteTargetPartIndex = it; showDeleteChoiceDialog = true }
             )
 
@@ -690,12 +791,13 @@ fun NesterScreen() {
                 placedParts = placedParts, selectedIndices = selectedIndices,
                 onPlacedPartsChange = ::applyPlacedPartsWithHistory, onSelectedIndicesChange = { selectedIndices = it },
                 onToggleMirror = ::toggleMirrorPart,
+                onDuplicateSelected = ::duplicateSelectedParts,
                 onOpenSnapDialog = { showSnapDistanceDialog = true },
                 onRequestDeletePart = { deleteTargetPartIndex = it; showDeleteChoiceDialog = true }
             )
             if (placedParts.isNotEmpty()) {
                 OutlinedButton(onClick = { showPlacedList = !showPlacedList }, modifier = Modifier.fillMaxWidth()) {
-                    Text(if (showPlacedList) "▲ Скрыть список деталей на листе" else "▼ Детали на листе (${placedParts.count { !it.isGridCut }} шт.)")
+                    Text(if (showPlacedList) "▲ Скрыть список деталей на листе" else "▼ Детали на листе ($placedRealCount шт.)")
                 }
                 if (showPlacedList) {
                     Card(modifier = Modifier.fillMaxWidth()) {
@@ -753,6 +855,7 @@ fun NesterScreen() {
             }
         }
     }
+
     if (showSnapDistanceDialog) {
         var distInput by remember { mutableStateOf(partSpacing) }
         var snapDir by remember { mutableStateOf("LEFT") }
@@ -833,8 +936,19 @@ fun NesterScreen() {
         )
     }
 
+    fun closeFullScreenAndUnlockScroll() {
+        zoomScale = 1f
+        panOffset = Offset.Zero
+        selectedIndices = emptySet()
+        boxSelectMode = false
+        multiSelectTapMode = false
+        hatchTapMode = false
+        contourEngraveMode = false
+        isFullScreenCanvas = false
+    }
+
     if (isFullScreenCanvas) {
-        Dialog(onDismissRequest = { isFullScreenCanvas = false }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
+        Dialog(onDismissRequest = { closeFullScreenAndUnlockScroll() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                 Column(modifier = Modifier.fillMaxSize().padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
@@ -842,7 +956,7 @@ fun NesterScreen() {
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             FilledTonalButton(onClick = { undoAction() }, enabled = undoStack.isNotEmpty(), contentPadding = PaddingValues(horizontal = 8.dp)) { Text("↶") }
                             FilledTonalButton(onClick = { redoAction() }, enabled = redoStack.isNotEmpty(), contentPadding = PaddingValues(horizontal = 8.dp)) { Text("↷") }
-                            Button(onClick = { zoomScale = 1f; panOffset = Offset.Zero; isFullScreenCanvas = false }, contentPadding = PaddingValues(horizontal = 10.dp)) {
+                            Button(onClick = { closeFullScreenAndUnlockScroll() }, contentPadding = PaddingValues(horizontal = 10.dp)) {
                                 Text("Свернуть", maxLines = 1)
                             }
                         }
@@ -856,16 +970,20 @@ fun NesterScreen() {
                         multiSelectTapMode = multiSelectTapMode, onMultiSelectTapModeChange = { multiSelectTapMode = it },
                         boxSelectMode = boxSelectMode, onBoxSelectModeChange = { boxSelectMode = it },
                         hatchTapMode = hatchTapMode, onHatchTapModeChange = { hatchTapMode = it },
+                        contourEngraveMode = contourEngraveMode, onContourEngraveModeChange = { contourEngraveMode = it },
+                        showLeadIns = showLeadIns, onShowLeadInsChange = { showLeadIns = it },
                         zoomScale = zoomScale, onZoomScaleChange = { zoomScale = it },
                         panOffset = panOffset, onPanOffsetChange = { panOffset = it },
                         onOpenFullScreen = {},
                         onOpenSnapDialog = { showSnapDistanceDialog = true },
+                        onDuplicateSelected = ::duplicateSelectedParts,
                         onRequestDeletePart = { deleteTargetPartIndex = it; showDeleteChoiceDialog = true }
                     )
                     SelectedPartControls(
                         placedParts = placedParts, selectedIndices = selectedIndices,
                         onPlacedPartsChange = ::applyPlacedPartsWithHistory, onSelectedIndicesChange = { selectedIndices = it },
                         onToggleMirror = ::toggleMirrorPart,
+                        onDuplicateSelected = ::duplicateSelectedParts,
                         onOpenSnapDialog = { showSnapDistanceDialog = true },
                         onRequestDeletePart = { deleteTargetPartIndex = it; showDeleteChoiceDialog = true }
                     )
@@ -913,4 +1031,3 @@ fun NesterScreen() {
         )
     }
 }
-
