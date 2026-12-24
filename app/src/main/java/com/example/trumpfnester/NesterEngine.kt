@@ -378,7 +378,7 @@ object NesterEngine {
                     add(if (alignRight) s.rect.x2 else s.rect.x1)
                     if (config.nestInScrapWindows && (s.rect.w > 40.0 || s.rect.h > 40.0)) {
                         var sx = s.rect.x1 + gap
-                        while (sx < s.rect.x2 - gap) { anchorXs.add(sx); sx += 12.0 }
+                        while (sx < s.rect.x2 - gap) { add(sx); sx += 12.0 }
                     }
                 }
             }
@@ -389,7 +389,7 @@ object NesterEngine {
                     add(if (alignBottom) s.rect.y2 else s.rect.y1)
                     if (config.nestInScrapWindows && (s.rect.w > 40.0 || s.rect.h > 40.0)) {
                         var sy = s.rect.y1 + gap
-                        while (sy < s.rect.y2 - gap) { anchorYs.add(sy); sy += 12.0 }
+                        while (sy < s.rect.y2 - gap) { add(sy); sy += 12.0 }
                     }
                 }
             }
@@ -494,6 +494,7 @@ object NesterEngine {
         }
         return bestShift
     }
+
 
     // === БЛОК 5: ГЕНЕРАЦИЯ ВЕРТИКАЛЬНЫХ И ГОРИЗОНТАЛЬНЫХ РЕЗОВ РЕШЁТКИ ===
     fun generateGridCuts(
