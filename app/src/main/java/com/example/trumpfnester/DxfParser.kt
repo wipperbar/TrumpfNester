@@ -28,13 +28,14 @@ object DxfParser {
             return DxfEntity.Arc(center, radius, sDeg, eDeg, false, start, end)
         }
     }
+
     fun parseAll(inputStream: InputStream, fileName: String, quantity: Int): List<DxfPart> {
         val lines = inputStream.bufferedReader().readLines()
         val cutSegs = mutableListOf<Seg>()
         val engraveSegs = mutableListOf<Seg>()
         var i = 0
-        var inEntities = false
-        var hasEntitiesMarker = false
+        val hasEntitiesSection = lines.any { it.trim().equals("ENTITIES", ignoreCase = true) }
+        var inEntities = !hasEntitiesSection
 
         fun isEngravingEntity(layer: String, colorCode: Int): Boolean =
             colorCode == 2 || layer.contains("ENGRAV") || layer.contains("MARK") ||
@@ -57,17 +58,25 @@ object DxfParser {
             val cy = midY + ny * distToCenter * sign
             return Seg(p1, p2, isArc = true, center = Point2D(cx, cy), radius = r, ccw = bulge > 0)
         }
+
         while (i < lines.size) {
             val code = lines[i].trim()
             val value = lines.getOrNull(i + 1)?.trim() ?: ""
 
             if (code == "2" && value.equals("ENTITIES", ignoreCase = true)) {
-                inEntities = true; hasEntitiesMarker = true; i += 2; continue
+                inEntities = true
+                i += 2
+                continue
             }
             if (code == "0" && value.equals("ENDSEC", ignoreCase = true)) {
-                inEntities = false; i += 2; continue
+                inEntities = false
+                i += 2
+                continue
             }
-            if (hasEntitiesMarker && !inEntities) { i += 2; continue }
+            if (!inEntities) {
+                i += 2
+                continue
+            }
 
             if (code == "0") {
                 when (value) {
@@ -131,6 +140,7 @@ object DxfParser {
                             target.add(Seg(p1, p2, isArc = true, center = Point2D(cx, cy), radius = r, ccw = true))
                         }
                     }
+
                     "LWPOLYLINE" -> {
                         data class PolyVertex(val pt: Point2D, var bulge: Double = 0.0)
                         val verts = mutableListOf<PolyVertex>()
@@ -172,6 +182,7 @@ object DxfParser {
                             }
                         }
                     }
+
                     "POLYLINE" -> {
                         var layer = "0"; var colorCode = 256; var closed = false
                         i += 2
@@ -215,6 +226,7 @@ object DxfParser {
                             }
                         }
                     }
+
                     "SPLINE" -> {
                         val ctrlPts = mutableListOf<Point2D>()
                         val fitPts = mutableListOf<Point2D>()
@@ -297,9 +309,11 @@ object DxfParser {
         }
         return buildPartsFromSegs(cutSegs, engraveSegs, fileName, quantity)
     }
+
     private fun isIgnoredLayer(layer: String): Boolean =
         layer == "DEFPOINTS" || layer.contains("DIM") || layer.contains("AXIS") ||
-            layer.contains("RAMKA") || layer.contains("FRAME") || layer.contains("TEXT")
+            layer.contains("RAMKA") || layer.contains("FRAME") || layer.contains("TEXT") ||
+            layer.contains("MEASURE")
 
     private fun chainSegs(segs: List<Seg>, tol: Double = 0.35): List<List<Seg>> {
         val rem = segs.toMutableList()
@@ -347,6 +361,7 @@ object DxfParser {
         if (chain.size < 2) return false
         return hypot(chain.first().start.x - chain.last().end.x, chain.first().start.y - chain.last().end.y) <= tol
     }
+
     private fun roundSharpCorners(chain: List<Seg>, radiusMm: Double = 0.20): List<Seg> {
         if (chain.size < 2) return chain
         val closed = isChainClosed(chain, 1.05)
@@ -412,6 +427,7 @@ object DxfParser {
         }
         return out
     }
+
     private data class BBox(val minX: Double, val minY: Double, val maxX: Double, val maxY: Double) {
         val width get() = maxX - minX
         val height get() = maxY - minY
@@ -454,6 +470,7 @@ object DxfParser {
         }
         return if (x1 == Double.MAX_VALUE) BBox(0.0, 0.0, 0.0, 0.0) else BBox(x1, y1, x2, y2)
     }
+
     fun buildPartsFromEntities(
         cutEntities: List<DxfEntity>,
         engraveEntities: List<DxfEntity>,
@@ -475,11 +492,14 @@ object DxfParser {
         fileName: String,
         quantity: Int
     ): List<DxfPart> {
-        val allCutChains = chainSegs(cutSegs, 0.35).map { roundSharpCorners(it, 0.20) }
-        if (allCutChains.isEmpty()) return emptyList()
-        val closedChains = allCutChains.filter { isChainClosed(it, 1.05) }
-        val chains = (if (closedChains.isNotEmpty()) closedChains else allCutChains)
+        val rawChains = chainSegs(cutSegs, 0.35)
+        if (rawChains.isEmpty()) return emptyList()
+        val closedRaw = rawChains.filter { isChainClosed(it, 1.05) }
+        val filteredChains = if (closedRaw.isNotEmpty()) closedRaw else rawChains
+        val chains = filteredChains
+            .map { roundSharpCorners(it, 0.20) }
             .map { chain -> chain.map { it.toEntity() } }
+
         val engraveChains = chainSegs(engraveSegs, 0.35)
             .map { chain -> chain.map { it.toEntity() } }
             .map { it to getBBox(it) }
@@ -526,3 +546,9 @@ object DxfParser {
         return resultParts
     }
 }
+
+
+
+
+
+
