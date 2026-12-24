@@ -62,7 +62,8 @@ fun NesterScreen() {
     var showHelpMenu by remember { mutableStateOf(false) }
     var showAboutDialog by remember { mutableStateOf(false) }
     var showLicenseDialog by remember { mutableStateOf(false) }
-    // === БЛОК 2: СОСТОЯНИЯ ПАРАМЕТРОВ ЛИСТА, ТЕХНОЛОГИИ И ХОЛСТА ===
+ 
+// === БЛОК 2: СОСТОЯНИЯ ПАРАМЕТРОВ ЛИСТА, ТЕХНОЛОГИИ И ХОЛСТА ===
     var selectedMetal by remember { mutableStateOf(MetalType.BLACK_STEEL) }
     var sheetW by remember { mutableStateOf("2500") }
     var sheetH by remember { mutableStateOf("1250") }
@@ -117,12 +118,14 @@ fun NesterScreen() {
     var hatchTapMode by remember { mutableStateOf(false) }
     var contourEngraveMode by remember { mutableStateOf(false) }
     var showLeadIns by remember { mutableStateOf(false) }
+    var showCutPath by remember { mutableStateOf(false) }
 
     var showSnapDistanceDialog by remember { mutableStateOf(false) }
     var showDeleteChoiceDialog by remember { mutableStateOf(false) }
     var deleteTargetPartIndex by remember { mutableIntStateOf(-1) }
     var generatedPartForDxf by remember { mutableStateOf<DxfPart?>(null) }
-    // === БЛОК 3: ИСТОРИЯ ОТМЕНЫ ДЕЙСТВИЙ И ФОНОВЫЙ ЗАПУСК РАСКЛАДКИ ===
+   
+ // === БЛОК 3: ИСТОРИЯ ОТМЕНЫ ДЕЙСТВИЙ И ФОНОВЫЙ ЗАПУСК РАСКЛАДКИ ===
     fun applyPlacedPartsWithHistory(next: List<PlacedPart>) {
         if (next != placedParts) {
             undoStack = (undoStack + listOf(placedParts)).takeLast(30)
@@ -312,7 +315,7 @@ fun NesterScreen() {
             Toast.makeText(context, "Сохранено для станка: $baseProgName.lst", Toast.LENGTH_SHORT).show()
         }
     }
-    // === БЛОК 5: ОПЕРАЦИИ С ДЕТАЛЯМИ (ЗЕРКАЛО, ДУБЛИРОВАНИЕ, МАГНИТ) ===
+    // === БЛОК 5: ОПЕРАЦИИ С ДЕТАЛЯМИ (ЗЕРКАЛО, УМНОЕ ДУБЛИРОВАНИЕ, ПОРЯДОК РЕЗКИ, МАГНИТ) ===
     fun toggleMirrorPart(idx: Int, axisX: Boolean) {
         if (idx !in placedParts.indices) return
         val cur = placedParts[idx]
@@ -328,30 +331,39 @@ fun NesterScreen() {
         applyPlacedPartsWithHistory(placedParts.toMutableList().apply { this[idx] = finalPart })
     }
 
+    fun movePartCutOrder(idx: Int, delta: Int) {
+        val targetIdx = idx + delta
+        if (idx !in placedParts.indices || targetIdx !in placedParts.indices) return
+        val mut = placedParts.toMutableList()
+        val item = mut.removeAt(idx)
+        mut.add(targetIdx, item)
+        applyPlacedPartsWithHistory(mut)
+        selectedIndices = setOf(targetIdx)
+    }
+
     fun duplicateSelectedParts() {
         val valid = selectedIndices.filter { it in placedParts.indices && !placedParts[it].isGridCut }
         if (valid.isEmpty()) return
-        val boundsList = valid.map { getPartBoundsMm(placedParts[it]) }
-        val gMinX = boundsList.minOf { it[0] }; val gMinY = boundsList.minOf { it[1] }
-        val gMaxX = boundsList.maxOf { it[2] }; val gMaxY = boundsList.maxOf { it[3] }
-        val groupW = (gMaxX - gMinX) + currentCfg.partSpacing
-        val groupH = (gMaxY - gMinY) + currentCfg.partSpacing
-
-        val canShiftRight = gMaxX + groupW <= sW - currentCfg.edgeMargin + 0.1
-        val dx = if (canShiftRight) groupW else 0.0
-        val dy = if (canShiftRight) 0.0 else if (gMinY - groupH >= currentCfg.edgeMargin - 0.1) -groupH else groupH
-
+        val sourceGroup = valid.map { placedParts[it] }
+        val minGap = maxOf(currentCfg.partSpacing, 1.0)
+        val freeShift = NesterEngine.findNearestFreeSpot(
+            movingParts = sourceGroup,
+            allParts = placedParts,
+            movingIndices = emptySet(),
+            config = currentCfg,
+            minGapMm = minGap
+        )
+        if (freeShift == null) {
+            Toast.makeText(context, "На листе нет свободного места для копии", Toast.LENGTH_SHORT).show()
+            return
+        }
         val startNewIdx = placedParts.size
-        val copies = valid.map { idx ->
-            val p = placedParts[idx]
-            p.copy(
-                x = (p.x + dx).coerceIn(0.0, sW.toDouble()),
-                y = (p.y + dy).coerceIn(0.0, sH.toDouble())
-            )
+        val copies = sourceGroup.map { p ->
+            p.copy(x = p.x + freeShift.first, y = p.y + freeShift.second)
         }
         applyPlacedPartsWithHistory(placedParts + copies)
         selectedIndices = (startNewIdx until (startNewIdx + copies.size)).toSet()
-        Toast.makeText(context, "Скопировано: ${copies.size} дет.", Toast.LENGTH_SHORT).show()
+        Toast.makeText(context, "Скопировано на свободное место: ${copies.size} дет.", Toast.LENGTH_SHORT).show()
     }
 
     fun snapSelectedGroupByDistance(distMm: Double, direction: String) {
@@ -389,6 +401,7 @@ fun NesterScreen() {
         }
         applyPlacedPartsWithHistory(mut)
     }
+
     // === БЛОК 6: ШАПКА ПРОГРАММЫ, МЕНЮ (?) В КРУГЕ И ПАРАМЕТРЫ МЕТАЛЛА ===
     if (selectedTab == 0 || selectedTab == 1) {
         Column(
@@ -819,7 +832,7 @@ fun NesterScreen() {
                 Text(if (isNestingRunning) "Выполняется раскладка..." else "Выгрузить .LST ($placedReal дет. на листе)")
             }
 
-            // === БЛОК 9: СЧЁТЧИК ВМЕСТИМОСТИ, ХОЛСТ РАСКРОЯ И КАРТОЧКА СТАТИСТИКИ ===
+      // === БЛОК 9: СЧЁТЧИК ВМЕСТИМОСТИ, ХОЛСТ РАСКРОЯ И КАРТОЧКА СТАТИСТИКИ ===
             val placedRealCount = placedParts.count { !it.isGridCut }
             if (placedRealCount > 0 || unplacedPartsCount > 0) {
                 Text(
@@ -840,6 +853,7 @@ fun NesterScreen() {
                 hatchTapMode = hatchTapMode, onHatchTapModeChange = { hatchTapMode = it },
                 contourEngraveMode = contourEngraveMode, onContourEngraveModeChange = { contourEngraveMode = it },
                 showLeadIns = showLeadIns, onShowLeadInsChange = { showLeadIns = it },
+                showCutPath = showCutPath, onShowCutPathChange = { showCutPath = it },
                 zoomScale = zoomScale, onZoomScaleChange = { zoomScale = it },
                 panOffset = panOffset, onPanOffsetChange = { panOffset = it },
                 onOpenFullScreen = { isFullScreenCanvas = true },
@@ -853,6 +867,7 @@ fun NesterScreen() {
                 onPlacedPartsChange = ::applyPlacedPartsWithHistory, onSelectedIndicesChange = { selectedIndices = it },
                 onToggleMirror = ::toggleMirrorPart,
                 onDuplicateSelected = ::duplicateSelectedParts,
+                onMoveCutOrder = ::movePartCutOrder,
                 onOpenSnapDialog = { showSnapDistanceDialog = true },
                 onRequestDeletePart = { deleteTargetPartIndex = it; showDeleteChoiceDialog = true }
             )
@@ -1070,9 +1085,7 @@ fun NesterScreen() {
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             FilledTonalButton(onClick = { undoAction() }, enabled = undoStack.isNotEmpty(), contentPadding = PaddingValues(horizontal = 8.dp)) { Text("↶") }
                             FilledTonalButton(onClick = { redoAction() }, enabled = redoStack.isNotEmpty(), contentPadding = PaddingValues(horizontal = 8.dp)) { Text("↷") }
-                            Button(onClick = { closeFullScreenAndUnlockScroll() }, contentPadding = PaddingValues(horizontal = 10.dp)) {
-                                Text("Свернуть", maxLines = 1)
-                            }
+                            Button(onClick = { closeFullScreenAndUnlockScroll() }, contentPadding = PaddingValues(horizontal = 10.dp)) { Text("Свернуть", maxLines = 1) }
                         }
                     }
                     NestCanvasBox(
@@ -1086,6 +1099,7 @@ fun NesterScreen() {
                         hatchTapMode = hatchTapMode, onHatchTapModeChange = { hatchTapMode = it },
                         contourEngraveMode = contourEngraveMode, onContourEngraveModeChange = { contourEngraveMode = it },
                         showLeadIns = showLeadIns, onShowLeadInsChange = { showLeadIns = it },
+                        showCutPath = showCutPath, onShowCutPathChange = { showCutPath = it },
                         zoomScale = zoomScale, onZoomScaleChange = { zoomScale = it },
                         panOffset = panOffset, onPanOffsetChange = { panOffset = it },
                         onOpenFullScreen = {},
@@ -1098,6 +1112,7 @@ fun NesterScreen() {
                         onPlacedPartsChange = ::applyPlacedPartsWithHistory, onSelectedIndicesChange = { selectedIndices = it },
                         onToggleMirror = ::toggleMirrorPart,
                         onDuplicateSelected = ::duplicateSelectedParts,
+                        onMoveCutOrder = ::movePartCutOrder,
                         onOpenSnapDialog = { showSnapDistanceDialog = true },
                         onRequestDeletePart = { deleteTargetPartIndex = it; showDeleteChoiceDialog = true }
                     )
@@ -1105,45 +1120,6 @@ fun NesterScreen() {
             }
         }
     }
-    // === БЛОК 12: ВКЛАДКИ КОНСТРУКТОР И РЕДАКТОР КОДА .LST ===
-    if (selectedTab == 2) {
-        ShapeDesignerTab(
-            selectedTab = selectedTab,
-            onSelectTab = { selectedTab = it },
-            onAddToLibrary = { shape ->
-                val newIdx = libraryParts.size
-                libraryParts = libraryParts + shape
-                libraryQtyInputs = libraryQtyInputs + (newIdx to "1")
-                librarySpacingInputs = librarySpacingInputs + (newIdx to partSpacing)
-            },
-            onExportDxf = { shape ->
-                generatedPartForDxf = shape
-                dxfExporter.launch("${shape.name}.dxf")
-            }
-        )
-    }
 
-    if (selectedTab == 3) {
-        LstCodeEditorTab(
-            selectedTab = selectedTab,
-            onSelectTab = { selectedTab = it },
-            rawLstCodeText = rawLstCodeText,
-            onRawLstCodeChange = { rawLstCodeText = it },
-            currentCfg = currentCfg,
-            activeNestParts = activeNestParts,
-            placedParts = placedParts,
-            loadedLstFileName = loadedLstFileName,
-            onApplyParsedLst = { parsed ->
-                selectedMetal = parsed.metalType
-                sheetW = String.format(Locale.US, "%.0f", parsed.sheetWidth)
-                sheetH = String.format(Locale.US, "%.0f", parsed.sheetHeight)
-                thickness = String.format(Locale.US, "%.1f", parsed.thickness)
-                activeNestParts = emptyList()
-                applyPlacedPartsWithHistory(parsed.placedParts)
-            },
-            onRequestSaveLst = { suggestedName -> lstSaver.launch(suggestedName) }
-        )
-    }
-}
 
 
