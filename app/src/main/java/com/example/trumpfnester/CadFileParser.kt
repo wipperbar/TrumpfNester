@@ -1,29 +1,41 @@
 package com.example.trumpfnester
 
+import java.io.ByteArrayInputStream
 import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.nio.charset.StandardCharsets
+import java.util.zip.ZipInputStream
 import kotlin.math.*
 
+// === БЛОК 1: ДИСПЕТЧЕР ФОРМАТОВ (DXF, SVG, CDR, DWG) И МАТРИЦЫ ТРАНСФОРМАЦИЙ ===
 object CadFileParser {
 
     fun parseAll(inputStream: InputStream, fileName: String, quantity: Int): List<DxfPart> {
         val bytes = inputStream.readBytes()
         if (bytes.isEmpty()) return emptyList()
         val ext = fileName.substringAfterLast('.', "").lowercase()
-        val headText = bytes.take(512).toByteArray().toString(StandardCharsets.UTF_8).trimStart()
+        val headText = String(bytes, 0, minOf(bytes.size, 2048), StandardCharsets.ISO_8859_1).trimStart()
+
+        val isZipCdr = bytes.size >= 4 &&
+            bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte() &&
+            (ext == "cdr" || headText.contains("riffData.cdr", ignoreCase = true) || headText.contains("coreldraw", ignoreCase = true))
+
+        val isRiffCdr = bytes.size >= 12 &&
+            headText.startsWith("RIFF") && headText.substring(8, 12).uppercase().startsWith("CDR")
+
+        val isDwg = ext == "dwg" || headText.startsWith("AC10")
+
+        val isSvg = !isZipCdr && !isRiffCdr && !isDwg &&
+            (ext == "svg" || headText.startsWith("<svg", ignoreCase = true) ||
+                (headText.startsWith("<?xml", ignoreCase = true) && headText.contains("<svg", ignoreCase = true)) ||
+                headText.contains("<path", ignoreCase = true))
 
         return when {
-            ext == "svg" || headText.startsWith("<svg", ignoreCase = true) ||
-                (headText.startsWith("<?xml", ignoreCase = true) && headText.contains("<svg", ignoreCase = true)) ->
-                parseSvg(bytes.toString(StandardCharsets.UTF_8), fileName, quantity)
-
-            ext == "dwg" || headText.startsWith("AC10") ->
-                parseDwg(bytes, fileName, quantity)
-
-            else ->
-                DxfParser.parseAll(bytes.inputStream(), fileName, quantity)
+            isSvg -> parseSvg(bytes.toString(StandardCharsets.UTF_8), fileName, quantity)
+            isZipCdr || isRiffCdr || ext == "cdr" -> parseCdr(bytes, fileName, quantity)
+            isDwg -> parseDwgBinary(bytes, fileName, quantity)
+            else -> DxfParser.parseAll(ByteArrayInputStream(bytes), fileName, quantity)
         }
     }
 
@@ -87,9 +99,10 @@ object CadFileParser {
             s.endsWith("in") -> num * 25.4
             s.endsWith("pt") -> num * 25.4 / 72.0
             s.endsWith("pc") -> num * 25.4 / 6.0
-            else -> num / 3.7795275591 // px -> mm (96 DPI стандарт Inkscape/Illustrator)
+            else -> num / 3.7795275591
         }
     }
+    // === БЛОК 2: ПАРСЕР SVG С ПЕРЕСЧЁТОМ В МИЛЛИМЕТРЫ И ВЛОЖЕННЫМИ ГРУППАМИ <g> ===
     private fun parseSvg(svgText: String, fileName: String, quantity: Int): List<DxfPart> {
         val cutEntities = mutableListOf<DxfEntity>()
         val engraveEntities = mutableListOf<DxfEntity>()
@@ -97,7 +110,6 @@ object CadFileParser {
         fun attr(tag: String, name: String): String? =
             Regex("""\b$name\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(tag)?.groupValues?.get(1)
 
-        // Определяем коэффициент перевода координат SVG -> мм по width/height и viewBox
         var unitScaleX = 1.0
         var unitScaleY = 1.0
         val svgOpenTag = Regex("""<svg\b[^>]*>""", RegexOption.IGNORE_CASE).find(svgText)?.value
@@ -135,7 +147,6 @@ object CadFileParser {
             return Point2D(p.x, -p.y)
         }
 
-        // Проходим по всем тегам SVG по порядку с учётом стека групп <g transform="...">
         val groupMatrices = mutableListOf(rootScale)
         val groupEngraveFlags = mutableListOf(false)
         val tagRegex = Regex("""<(/?[a-zA-Z0-9:_-]+)\b([^>]*)>""")
@@ -190,14 +201,10 @@ object CadFileParser {
                                 "L$x,${y + ry} A$rx,$ry 0 0 1 ${x + rx},$y Z"
                             parseSvgPathData(dStr, curMat, target)
                         } else {
-                            val p1 = toSheetPt(curMat, x, y)
-                            val p2 = toSheetPt(curMat, x + w, y)
-                            val p3 = toSheetPt(curMat, x + w, y + h)
-                            val p4 = toSheetPt(curMat, x, y + h)
-                            target.add(DxfEntity.Line(p1, p2))
-                            target.add(DxfEntity.Line(p2, p3))
-                            target.add(DxfEntity.Line(p3, p4))
-                            target.add(DxfEntity.Line(p4, p1))
+                            val p1 = toSheetPt(curMat, x, y); val p2 = toSheetPt(curMat, x + w, y)
+                            val p3 = toSheetPt(curMat, x + w, y + h); val p4 = toSheetPt(curMat, x, y + h)
+                            target.add(DxfEntity.Line(p1, p2)); target.add(DxfEntity.Line(p2, p3))
+                            target.add(DxfEntity.Line(p3, p4)); target.add(DxfEntity.Line(p4, p1))
                         }
                     }
                 }
@@ -237,10 +244,7 @@ object CadFileParser {
                         .mapNotNull { it.value.toDoubleOrNull() }.toList()
                     val pts = mutableListOf<Point2D>()
                     var k = 0
-                    while (k + 1 < nums.size) {
-                        pts.add(toSheetPt(curMat, nums[k], nums[k + 1]))
-                        k += 2
-                    }
+                    while (k + 1 < nums.size) { pts.add(toSheetPt(curMat, nums[k], nums[k + 1])); k += 2 }
                     if (pts.size >= 2) {
                         for (idx in 0 until pts.size - 1) {
                             if (hypot(pts[idx + 1].x - pts[idx].x, pts[idx + 1].y - pts[idx].y) > 0.02) {
@@ -261,6 +265,7 @@ object CadFileParser {
 
         return DxfParser.buildPartsFromEntities(cutEntities, engraveEntities, fileName, quantity)
     }
+    // === БЛОК 3: РАЗБОР SVG PATH (M, L, H, V, C, S, Q, T, A, Z) ===
     private fun parseSvgPathData(d: String, mat: Matrix2D, out: MutableList<DxfEntity>) {
         val tokens = Regex("""[MmLlHhVvZzCcSsQqTtAa]|[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?""")
             .findAll(d).map { it.value }.toList()
@@ -326,7 +331,6 @@ object CadFileParser {
                     if (hypot(p2.x - p1.x, p2.y - p1.y) > 0.02) out.add(DxfEntity.Line(p1, p2))
                     curY = ny; lastCtrlX = curX; lastCtrlY = curY; lastCmd = cmd
                 }
-
                 'C', 'c' -> {
                     val x1 = nextNum() ?: break; val y1 = nextNum() ?: break
                     val x2 = nextNum() ?: break; val y2 = nextNum() ?: break
@@ -411,6 +415,7 @@ object CadFileParser {
             }
         }
     }
+    // === БЛОК 4: ДУГИ SVG (emitSvgArc) И ПАРСЕР CORELDRAW (.CDR) ===
     private fun emitSvgArc(
         x1: Double, y1: Double, x2: Double, y2: Double,
         rx0: Double, ry0: Double, xRotDeg: Double,
@@ -471,14 +476,147 @@ object CadFileParser {
         }
     }
 
-    private fun parseDwg(bytes: ByteArray, fileName: String, quantity: Int): List<DxfPart> {
-        val head = bytes.take(64).toByteArray().toString(StandardCharsets.ISO_8859_1)
-        if (!head.startsWith("AC10")) {
-            return DxfParser.parseAll(bytes.inputStream(), fileName, quantity)
+    private fun parseCdr(rawBytes: ByteArray, fileName: String, quantity: Int): List<DxfPart> {
+        val cutEntities = mutableListOf<DxfEntity>()
+        var riffPayload: ByteArray? = null
+
+        if (rawBytes.size >= 4 && rawBytes[0] == 0x50.toByte() && rawBytes[1] == 0x4B.toByte()) {
+            try {
+                ZipInputStream(ByteArrayInputStream(rawBytes)).use { zis ->
+                    var entry = zis.nextEntry
+                    while (entry != null) {
+                        val name = entry.name.lowercase()
+                        if (!entry.isDirectory) {
+                            val data = zis.readBytes()
+                            if (name.endsWith("riffdata.cdr") || name.endsWith(".cmx")) {
+                                riffPayload = data
+                            } else if (name.endsWith(".svg")) {
+                                val svgParts = parseSvg(String(data, StandardCharsets.UTF_8), fileName, quantity)
+                                if (svgParts.isNotEmpty()) return svgParts
+                            }
+                        }
+                        entry = zis.nextEntry
+                    }
+                }
+            } catch (_: Exception) { }
+        } else {
+            riffPayload = rawBytes
         }
 
-        // 1. Проверяем гибридный DWG со встроенной ASCII-секцией ENTITIES
-        val text = bytes.toString(StandardCharsets.ISO_8859_1)
+        val riff = riffPayload ?: rawBytes
+        extractCdrRiffCurves(riff, cutEntities)
+        if (cutEntities.isNotEmpty()) {
+            return DxfParser.buildPartsFromEntities(cutEntities, emptyList(), fileName, quantity)
+        }
+        return emptyList()
+    }
+
+    private fun extractCdrRiffCurves(data: ByteArray, out: MutableList<DxfEntity>) {
+        if (data.size < 32) return
+        val buf = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
+        var pos = 0
+        while (pos + 12 <= data.size) {
+            val b0 = data[pos]; val b1 = data[pos + 1]; val b2 = data[pos + 2]; val b3 = data[pos + 3]
+            if (b0 == 'c'.code.toByte() && b1 == 'u'.code.toByte() && b2 == 'r'.code.toByte() && b3 == 'v'.code.toByte()) {
+                val chunkSize = buf.getInt(pos + 4)
+                if (chunkSize in 16..500_000 && pos + 8 + chunkSize <= data.size) {
+                    val dataStart = pos + 8
+                    val ptCount = buf.getShort(dataStart).toInt() and 0xFFFF
+                    if (ptCount in 3..5000 && 4 + ptCount * 8 <= chunkSize) {
+                        val pts = mutableListOf<Point2D>()
+                        var valid = true
+                        for (k in 0 until ptCount) {
+                            val rawX = buf.getInt(dataStart + 4 + k * 8)
+                            val rawY = buf.getInt(dataStart + 4 + k * 8 + 4)
+                            val xMm = rawX / 10000.0
+                            val yMm = rawY / 10000.0
+                            if (abs(xMm) > 10000.0 || abs(yMm) > 10000.0) { valid = false; break }
+                            pts.add(Point2D(xMm, yMm))
+                        }
+                        if (valid && pts.size >= 3) {
+                            val spanX = pts.maxOf { it.x } - pts.minOf { it.x }
+                            val spanY = pts.maxOf { it.y } - pts.minOf { it.y }
+                            if (spanX > 1.0 || spanY > 1.0) {
+                                for (k in 0 until pts.size - 1) {
+                                    if (hypot(pts[k + 1].x - pts[k].x, pts[k + 1].y - pts[k].y) > 0.02) {
+                                        out.add(DxfEntity.Line(pts[k], pts[k + 1]))
+                                    }
+                                }
+                                if (hypot(pts.first().x - pts.last().x, pts.first().y - pts.last().y) in 0.02..2.0) {
+                                    out.add(DxfEntity.Line(pts.last(), pts.first()))
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            pos += 2
+        }
+    }
+
+    // === БЛОК 5: ПОБИТОВЫЙ РИДЕР AUTOCAD .DWG (AC1015 - AC1032) ===
+    private class DwgBitReader(private val data: ByteArray, startByte: Int) {
+        var bitPos: Int = startByte * 8
+        val maxBits: Int = data.size * 8
+
+        fun readBit(): Int {
+            if (bitPos >= maxBits) return 0
+            val b = (data[bitPos shr 3].toInt() shr (7 - (bitPos and 7))) and 1
+            bitPos++
+            return b
+        }
+
+        fun readBits(count: Int): Int {
+            var res = 0
+            for (i in 0 until count) res = (res shl 1) or readBit()
+            return res
+        }
+
+        fun readByte(): Int = readBits(8)
+
+        fun readBitShort(): Int {
+            return when (readBits(2)) {
+                0 -> { val lo = readByte(); val hi = readByte(); (hi shl 8) or lo }
+                1 -> readByte()
+                2 -> 0
+                else -> 256
+            }
+        }
+
+        fun readBitLong(): Int {
+            return when (readBits(2)) {
+                0 -> {
+                    val b0 = readByte(); val b1 = readByte(); val b2 = readByte(); val b3 = readByte()
+                    (b3 shl 24) or (b2 shl 16) or (b1 shl 8) or b0
+                }
+                1 -> readByte()
+                2 -> 0
+                else -> 0
+            }
+        }
+
+        fun readRawDouble(): Double {
+            if (bitPos + 64 > maxBits) return Double.NaN
+            var bits = 0L
+            for (i in 0 until 8) {
+                bits = bits or ((readByte().toLong() and 0xFFL) shl (i * 8))
+            }
+            return java.lang.Double.longBitsToDouble(bits)
+        }
+
+        fun readBitDouble(): Double {
+            return when (readBits(2)) {
+                0 -> readRawDouble()
+                1 -> 1.0
+                2 -> 0.0
+                else -> 0.0
+            }
+        }
+    }
+
+    // === БЛОК 6: ИЗВЛЕЧЕНИЕ ГЕОМЕТРИЧЕСКИХ КОНТУРОВ ИЗ ПОТОКА .DWG ===
+    private fun parseDwgBinary(rawBytes: ByteArray, fileName: String, quantity: Int): List<DxfPart> {
+        val text = rawBytes.toString(StandardCharsets.ISO_8859_1)
         val entPos = text.indexOf("ENTITIES")
         if (entPos != -1) {
             val sub = text.substring(maxOf(0, entPos - 20))
@@ -486,48 +624,83 @@ object CadFileParser {
             if (parsed.isNotEmpty()) return parsed
         }
 
-        // 2. Бинарный сканер 2D-примитивов DWG (R13/R14/R2000+): поиск последовательностей (x1, y1, z=0, x2, y2, z=0) и окружностей (cx, cy, cz=0, r)
         val cutEntities = mutableListOf<DxfEntity>()
-        val buf = ByteBuffer.wrap(bytes).order(ByteOrder.LITTLE_ENDIAN)
+        if (rawBytes.size < 128) return emptyList()
 
-        fun isValidCoord(v: Double): Boolean =
-            v.isFinite() && abs(v) < 25000.0 && (abs(v) > 1e-4 || v == 0.0)
-
-        var pos = 64
-        while (pos + 48 <= bytes.size) {
-            val d0 = buf.getDouble(pos)
-            val d1 = buf.getDouble(pos + 8)
-            val d2 = buf.getDouble(pos + 16)
-            val d3 = buf.getDouble(pos + 24)
-            val d4 = buf.getDouble(pos + 32)
-            val d5 = buf.getDouble(pos + 40)
-
-            // Признак 2D-отрезка в бинарном потоке AutoCAD: Z1 == 0.0 и Z2 == 0.0, X/Y в пределах листа
-            if (d2 == 0.0 && d5 == 0.0 && isValidCoord(d0) && isValidCoord(d1) && isValidCoord(d3) && isValidCoord(d4)) {
-                val len = hypot(d3 - d0, d4 - d1)
-                if (len in 0.5..6000.0 && (d0 != 0.0 || d1 != 0.0 || d3 != 0.0 || d4 != 0.0)) {
-                    cutEntities.add(DxfEntity.Line(Point2D(d0, d1), Point2D(d3, d4)))
-                    pos += 48
-                    continue
+        val n = rawBytes.size
+        var byteIdx = 64
+        while (byteIdx + 40 < n) {
+            for (bitOff in 0 until 8) {
+                val br = DwgBitReader(rawBytes, byteIdx)
+                br.bitPos += bitOff
+                val typeCode = br.readBitShort()
+                when (typeCode) {
+                    18 -> {
+                        val cx = br.readBitDouble(); val cy = br.readBitDouble(); val cz = br.readBitDouble()
+                        val r = br.readBitDouble()
+                        if (cx.isFinite() && cy.isFinite() && cz == 0.0 && r in 0.2..2000.0 && abs(cx) < 10000.0 && abs(cy) < 10000.0) {
+                            val p = Point2D(cx + r, cy)
+                            cutEntities.add(DxfEntity.Arc(Point2D(cx, cy), r, 0.0, 360.0, true, p, p))
+                        }
+                    }
+                    19 -> {
+                        val x1 = br.readBitDouble(); val y1 = br.readBitDouble(); val z1 = br.readBitDouble()
+                        val x2 = br.readBitDouble(); val y2 = br.readBitDouble(); val z2 = br.readBitDouble()
+                        if (x1.isFinite() && y1.isFinite() && x2.isFinite() && y2.isFinite() &&
+                            abs(z1) < 1e-4 && abs(z2) < 1e-4 &&
+                            abs(x1) < 10000.0 && abs(y1) < 10000.0 && abs(x2) < 10000.0 && abs(y2) < 10000.0
+                        ) {
+                            val len = hypot(x2 - x1, y2 - y1)
+                            if (len in 0.1..5000.0) {
+                                cutEntities.add(DxfEntity.Line(Point2D(x1, y1), Point2D(x2, y2)))
+                            }
+                        }
+                    }
+                    77 -> {
+                        val flag = br.readBitShort()
+                        if (flag in 0..512) {
+                            if ((flag and 4) != 0) br.readBitDouble()
+                            if ((flag and 8) != 0) br.readBitDouble()
+                            if ((flag and 2) != 0) { br.readBitDouble(); br.readBitDouble(); br.readBitDouble() }
+                            val numPts = br.readBitLong()
+                            if (numPts in 3..500) {
+                                val pts = mutableListOf<Point2D>()
+                                var ok = true
+                                for (k in 0 until numPts) {
+                                    val px = br.readRawDouble(); val py = br.readRawDouble()
+                                    if (!px.isFinite() || !py.isFinite() || abs(px) > 10000.0 || abs(py) > 10000.0) {
+                                        ok = false; break
+                                    }
+                                    pts.add(Point2D(px, py))
+                                }
+                                if (ok && pts.size >= 3) {
+                                    val spanX = pts.maxOf { it.x } - pts.minOf { it.x }
+                                    val spanY = pts.maxOf { it.y } - pts.minOf { it.y }
+                                    if (spanX in 0.5..5000.0 || spanY in 0.5..5000.0) {
+                                        for (k in 0 until pts.size - 1) {
+                                            if (hypot(pts[k + 1].x - pts[k].x, pts[k + 1].y - pts[k].y) > 0.02) {
+                                                cutEntities.add(DxfEntity.Line(pts[k], pts[k + 1]))
+                                            }
+                                        }
+                                        if ((flag and 512) != 0 || hypot(pts.first().x - pts.last().x, pts.first().y - pts.last().y) < 1.5) {
+                                            cutEntities.add(DxfEntity.Line(pts.last(), pts.first()))
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
                 }
             }
-            // Признак 2D-окружности в бинарном потоке AutoCAD: centerZ == 0.0, radius > 0.5 и < 3000
-            if (d2 == 0.0 && isValidCoord(d0) && isValidCoord(d1) && d3.isFinite() && d3 in 0.5..3000.0 &&
-                (d0 != 0.0 || d1 != 0.0) && abs(d3 - round(d3 * 1000.0) / 1000.0) < 1e-6
-            ) {
-                val pStart = Point2D(d0 + d3, d1)
-                cutEntities.add(DxfEntity.Arc(Point2D(d0, d1), d3, 0.0, 360.0, true, pStart, pStart))
-                pos += 32
-                continue
-            }
-            pos += 1
+            byteIdx++
         }
 
-        return if (cutEntities.isNotEmpty()) {
-            DxfParser.buildPartsFromEntities(cutEntities, emptyList(), fileName, quantity)
-        } else {
-            emptyList()
-        }
+        if (cutEntities.isEmpty()) return emptyList()
+        return DxfParser.buildPartsFromEntities(cutEntities, emptyList(), fileName, quantity)
     }
 }
+
+
+
+
 
