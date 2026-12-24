@@ -420,7 +420,80 @@ fun NestCanvasBox(
                         selectionBoxStart = Offset(startSheetX, startSheetY)
                         selectionBoxEnd = Offset(startSheetX, startSheetY)
                     }
-                    // === БЛОК 5: ЗУМ, ДОЛГОЕ НАЖАТИЕ И ПЕРЕМЕЩЕНИЕ ДЕТАЛЕЙ С МАГНИТОМ ===
+
+ // === БЛОК 5: ЗУМ, ДОЛГОЕ НАЖАТИЕ И ПЕРЕМЕЩЕНИЕ ДЕТАЛЕЙ БЕЗ НАЛОЖЕНИЯ (>= 1 ММ) ===
+                    fun extractSegsForCheck(p: PlacedPart): List<Pair<Point2D, Point2D>> {
+                        val rad = Math.toRadians(p.rotationAngle)
+                        val cosA = cos(rad); val sinA = sin(rad)
+                        val mx = if (p.mirrorX) -1.0 else 1.0; val my = if (p.mirrorY) -1.0 else 1.0
+                        fun tr(lx: Double, ly: Double): Point2D {
+                            val sx = lx * mx; val sy = ly * my
+                            return Point2D(p.x + sx * cosA - sy * sinA, p.y + sx * sinA + sy * cosA)
+                        }
+                        val out = mutableListOf<Pair<Point2D, Point2D>>()
+                        p.part.contours.forEach { c ->
+                            if (!c.isHole && !c.isEngraving) {
+                                c.entities.forEach { e ->
+                                    when (e) {
+                                        is DxfEntity.Line -> out.add(tr(e.start.x, e.start.y) to tr(e.end.x, e.end.y))
+                                        is DxfEntity.Arc -> {
+                                            val steps = if (e.isFullCircle) 16 else 6
+                                            val sRad = Math.toRadians(e.startAngleDeg)
+                                            val sweep = if (e.isFullCircle) 360.0 else ((e.endAngleDeg - e.startAngleDeg + 360.0) % 360.0)
+                                            var prev = tr(e.center.x + e.radius * cos(sRad), e.center.y + e.radius * sin(sRad))
+                                            for (st in 1..steps) {
+                                                val ang = sRad + Math.toRadians(sweep * st / steps)
+                                                val cur = tr(e.center.x + e.radius * cos(ang), e.center.y + e.radius * sin(ang))
+                                                out.add(prev to cur)
+                                                prev = cur
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        return out
+                    }
+
+                    fun segDistMm(a: Pair<Point2D, Point2D>, b: Pair<Point2D, Point2D>): Double {
+                        fun ptSeg(px: Double, py: Double, s: Pair<Point2D, Point2D>): Double {
+                            val dx = s.second.x - s.first.x; val dy = s.second.y - s.first.y
+                            val l2 = dx * dx + dy * dy
+                            if (l2 < 1e-9) return hypot(px - s.first.x, py - s.first.y)
+                            val t = (((px - s.first.x) * dx + (py - s.first.y) * dy) / l2).coerceIn(0.0, 1.0)
+                            return hypot(px - (s.first.x + t * dx), py - (s.first.y + t * dy))
+                        }
+                        fun ccw(ax: Double, ay: Double, bx: Double, by: Double, cx: Double, cy: Double) =
+                            (cy - ay) * (bx - ax) > (by - ay) * (cx - ax)
+                        val cross = (ccw(a.first.x, a.first.y, b.first.x, b.first.y, b.second.x, b.second.y) !=
+                            ccw(a.second.x, a.second.y, b.first.x, b.first.y, b.second.x, b.second.y)) &&
+                            (ccw(a.first.x, a.first.y, a.second.x, a.second.y, b.first.x, b.first.y) !=
+                            ccw(a.first.x, a.first.y, a.second.x, a.second.y, b.second.x, b.second.y))
+                        if (cross) return 0.0
+                        return minOf(ptSeg(a.first.x, a.first.y, b), ptSeg(a.second.x, a.second.y, b), ptSeg(b.first.x, b.first.y, a), ptSeg(b.second.x, b.second.y, a))
+                    }
+
+                    fun canPlaceMovedGroup(list: List<PlacedPart>, moving: Set<Int>): Boolean {
+                        val staticIndices = list.indices.filter { it !in moving && !list[it].isGridCut }
+                        if (staticIndices.isEmpty()) return true
+                        val staticData = staticIndices.map { getPartBoundsMm(list[it]) to extractSegsForCheck(list[it]) }
+                        for (mIdx in moving) {
+                            if (mIdx !in list.indices || list[mIdx].isGridCut) continue
+                            val mb = getPartBoundsMm(list[mIdx])
+                            val mSegs = extractSegsForCheck(list[mIdx])
+                            for ((sb, sSegs) in staticData) {
+                                if (!(mb[2] + 1.0 <= sb[0] || sb[2] + 1.0 <= mb[0] || mb[3] + 1.0 <= sb[1] || sb[3] + 1.0 <= mb[1])) {
+                                    for (s1 in mSegs) {
+                                        for (s2 in sSegs) {
+                                            if (segDistMm(s1, s2) < 1.0 - 0.01) return false
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        return true
+                    }
+
                     do {
                         val event = awaitPointerEvent()
                         val activePointers = event.changes.count { it.pressed }
@@ -466,14 +539,28 @@ fun NestCanvasBox(
                                     val dxMm = (delta.x / latestZoomScale) / baseScale
                                     val dyMm = (delta.y / latestZoomScale) / baseScale
 
-                                    val mut = latestPlacedParts.toMutableList()
-                                    draggingIndices.forEach { idx ->
-                                        if (idx in mut.indices) {
-                                            val p = mut[idx]
-                                            mut[idx] = p.copy(
-                                                x = (p.x + dxMm).coerceIn(0.0, sW.toDouble()),
-                                                y = (p.y + dyMm).coerceIn(0.0, sH.toDouble())
-                                            )
+                                    fun shiftList(base: List<PlacedPart>, sx: Double, sy: Double): MutableList<PlacedPart> {
+                                        val res = base.toMutableList()
+                                        draggingIndices.forEach { idx ->
+                                            if (idx in res.indices) {
+                                                val p = res[idx]
+                                                res[idx] = p.copy(
+                                                    x = (p.x + sx).coerceIn(0.0, sW.toDouble()),
+                                                    y = (p.y + sy).coerceIn(0.0, sH.toDouble())
+                                                )
+                                            }
+                                        }
+                                        return res
+                                    }
+
+                                    var mut = shiftList(latestPlacedParts, dxMm, dyMm)
+                                    if (!canPlaceMovedGroup(mut, draggingIndices)) {
+                                        val tryX = shiftList(latestPlacedParts, dxMm, 0.0)
+                                        val tryY = shiftList(latestPlacedParts, 0.0, dyMm)
+                                        mut = when {
+                                            abs(dxMm) > 1e-4 && canPlaceMovedGroup(tryX, draggingIndices) -> tryX
+                                            abs(dyMm) > 1e-4 && canPlaceMovedGroup(tryY, draggingIndices) -> tryY
+                                            else -> latestPlacedParts.toMutableList()
                                         }
                                     }
 
@@ -483,7 +570,7 @@ fun NestCanvasBox(
                                         val curBounds = getPartBoundsMm(cur)
                                         val snapDist = 10.0 / latestZoomScale
                                         val margin = currentCfg.edgeMargin
-                                        val gap = currentCfg.partSpacing
+                                        val gap = maxOf(currentCfg.partSpacing, 1.0)
                                         var snappedX: Double? = null
                                         var snappedY: Double? = null
                                         var adjX = 0.0
@@ -510,12 +597,19 @@ fun NestCanvasBox(
                                         if (snappedY == null) for (ty in targetBottom) if (abs(curBounds[3] - ty) < snapDist) { adjY = ty - curBounds[3]; snappedY = ty; break }
 
                                         if (snappedX != null || snappedY != null) {
-                                            mut[singleIdx] = cur.copy(x = cur.x + adjX, y = cur.y + adjY)
-                                            val fb = getPartBoundsMm(mut[singleIdx])
-                                            snapTargetMm = Offset(
-                                                (snappedX ?: ((fb[0] + fb[2]) / 2.0)).toFloat(),
-                                                (snappedY ?: ((fb[1] + fb[3]) / 2.0)).toFloat()
-                                            )
+                                            val snappedCandidate = mut.toMutableList().apply {
+                                                this[singleIdx] = cur.copy(x = cur.x + adjX, y = cur.y + adjY)
+                                            }
+                                            if (canPlaceMovedGroup(snappedCandidate, draggingIndices)) {
+                                                mut = snappedCandidate
+                                                val fb = getPartBoundsMm(mut[singleIdx])
+                                                snapTargetMm = Offset(
+                                                    (snappedX ?: ((fb[0] + fb[2]) / 2.0)).toFloat(),
+                                                    (snappedY ?: ((fb[1] + fb[3]) / 2.0)).toFloat()
+                                                )
+                                            } else {
+                                                snapTargetMm = null
+                                            }
                                         } else {
                                             snapTargetMm = null
                                         }
@@ -527,7 +621,8 @@ fun NestCanvasBox(
                             }
                         }
                     } while (event.changes.any { it.pressed })
-                    // === БЛОК 6: ОДИНОЧНЫЕ НАЖАТИЯ, ВЫДЕЛЕНИЕ РАМКОЙ, ШТРИХОВКА И ГРАВИРОВКА ===
+
+ // === БЛОК 6: ОДИНОЧНЫЕ НАЖАТИЯ, ВЫДЕЛЕНИЕ РАМКОЙ, ШТРИХОВКА И ГРАВИРОВКА ===
                     snapTargetMm = null
 
                     if (boxSelectMode && selectionBoxStart != null && selectionBoxEnd != null) {
@@ -582,7 +677,7 @@ fun NestCanvasBox(
             }
     ) {
 
-        // === БЛОК 7: ОТРИСОВКА ЛИСТА, ДЕТАЛЕЙ И ДУГ ===
+ // === БЛОК 7: ОТРИСОВКА ЛИСТА, ДЕТАЛЕЙ И ДУГ ===
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
@@ -687,7 +782,7 @@ fun NestCanvasBox(
                         }
                     }
 
-                    // === БЛОК 8: ОТРИСОВКА ВРЕЗОК, ПЕРЕКРЕСТИЯ ВЫДЕЛЕНИЯ И МАГНИТА ===
+ // === БЛОК 8: ОТРИСОВКА ВРЕЗОК, ПЕРЕКРЕСТИЯ ВЫДЕЛЕНИЯ И МАГНИТА ===
                     if (showLeadIns && !placed.isGridCut && !contour.isEngraving && contour.entities.isNotEmpty()) {
                         val first = contour.entities.first()
                         val startPt = first.start
@@ -742,10 +837,10 @@ fun NestCanvasBox(
             }
         }
 
-        // === БЛОК 9: ПАНЕЛЬ КНОПОК ИНСТРУМЕНТОВ НА ХОЛСТЕ ===
+        // === БЛОК 9: ПАНЕЛЬ КНОПОК ИНСТРУМЕНТОВ В САМОМ НИЗУ ЭКРАНА ===
         Column(
-            modifier = Modifier.align(Alignment.TopEnd).padding(6.dp),
-            horizontalAlignment = Alignment.End,
+            modifier = Modifier.align(Alignment.BottomCenter).padding(6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
             verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -792,9 +887,7 @@ fun NestCanvasBox(
                         modifier = Modifier.padding(horizontal = 6.dp)
                     )
                 }
-            }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 SmallFloatingActionButton(
                     onClick = {
                         val next = !boxSelectMode
@@ -825,8 +918,9 @@ fun NestCanvasBox(
                 }
             }
         }
+     
 
-        // === БЛОК 10: ВСПЛЫВАЮЩЕЕ МЕНЮ ПО ДОЛГОМУ НАЖАТИЮ НА ДЕТАЛЬ ===
+ // === БЛОК 10: ВСПЛЫВАЮЩЕЕ МЕНЮ ПО ДОЛГОМУ НАЖАТИЮ НА ДЕТАЛЬ ===
         DropdownMenu(
             expanded = longPressMenuPartIndex in placedParts.indices,
             onDismissRequest = { longPressMenuPartIndex = -1 }
