@@ -173,7 +173,9 @@ private fun sheetToLocal(placed: PlacedPart, sheetX: Double, sheetY: Double): Po
     val mx = if (placed.mirrorX) -1.0 else 1.0
     val my = if (placed.mirrorY) -1.0 else 1.0
     val dx = sheetX - placed.x; val dy = sheetY - placed.y
-    return Point2D((dx * cosA + dy * sinA) * mx, (-dx * sinA + dy * cosA) * my)
+    val screenLx = (dx * cosA + dy * sinA) * mx
+    val screenLy = (-dx * sinA + dy * cosA) * my
+    return Point2D(screenLx, placed.part.height - screenLy)
 }
 
 fun toggleHatchAtPoint(placed: PlacedPart, sheetX: Double, sheetY: Double, stepMm: Double = 0.5): PlacedPart {
@@ -836,9 +838,14 @@ fun NestCanvasBox(
                 val cosA = cos(rad); val sinA = sin(rad)
                 val mx = if (placed.mirrorX) -1.0 else 1.0; val my = if (placed.mirrorY) -1.0 else 1.0
 
+                // Перевод из декартовой системы DXF (Y вверх) в экранную систему холста (Y вниз)
                 fun transform(px: Double, py: Double): Offset {
-                    val sx = px * mx; val sy = py * my
-                    return Offset(((placed.x + sx * cosA - sy * sinA) * scale).toFloat(), ((placed.y + sx * sinA + sy * cosA) * scale).toFloat())
+                    val sx = px * mx
+                    val sy = (placed.part.height - py) * my
+                    return Offset(
+                        ((placed.x + sx * cosA - sy * sinA) * scale).toFloat(),
+                        ((placed.y + sx * sinA + sy * cosA) * scale).toFloat()
+                    )
                 }
 
                 val isSelected = idx in selectedIndices
@@ -878,24 +885,25 @@ fun NestCanvasBox(
                                 } else {
                                     val baseSweep = ((entity.endAngleDeg - entity.startAngleDeg + 360.0) % 360.0).toFloat()
                                     val baseStart = entity.startAngleDeg.toFloat()
+                                    // Учитываем базовую инверсию оси Y DXF -> экран (где CCW в DXF становится CW на экране)
                                     val finalStart: Float
                                     val finalSweep: Float
                                     when {
                                         !placed.mirrorX && !placed.mirrorY -> {
-                                            finalStart = baseStart + placed.rotationAngle.toFloat()
-                                            finalSweep = baseSweep
+                                            finalStart = (-baseStart) + placed.rotationAngle.toFloat()
+                                            finalSweep = -baseSweep
                                         }
                                         placed.mirrorX && placed.mirrorY -> {
-                                            finalStart = baseStart + 180f + placed.rotationAngle.toFloat()
-                                            finalSweep = baseSweep
-                                        }
-                                        placed.mirrorX -> {
                                             finalStart = (180f - baseStart) + placed.rotationAngle.toFloat()
                                             finalSweep = -baseSweep
                                         }
+                                        placed.mirrorX -> {
+                                            finalStart = (baseStart - 180f) + placed.rotationAngle.toFloat()
+                                            finalSweep = baseSweep
+                                        }
                                         else -> {
-                                            finalStart = (-baseStart) + placed.rotationAngle.toFloat()
-                                            finalSweep = -baseSweep
+                                            finalStart = baseStart + placed.rotationAngle.toFloat()
+                                            finalSweep = baseSweep
                                         }
                                     }
                                     drawArc(
@@ -911,7 +919,6 @@ fun NestCanvasBox(
                             }
                         }
                     }
-
 
                     // === БЛОК 9: ОТРИСОВКА ВРЕЗОК, ТРАЕКТОРИИ РЕЗКИ (НОМЕРА И ПЕРЕХОДЫ) И МАГНИТА ===
                     if (showLeadIns && !placed.isGridCut && !contour.isEngraving && contour.entities.isNotEmpty()) {
