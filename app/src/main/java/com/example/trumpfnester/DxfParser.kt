@@ -5,10 +5,33 @@ import kotlin.math.*
 
 object DxfParser {
 
+    private data class Seg(
+        val start: Point2D,
+        val end: Point2D,
+        val isArc: Boolean = false,
+        val center: Point2D = Point2D(0.0, 0.0),
+        val radius: Double = 0.0,
+        val ccw: Boolean = true,
+        val isFullCircle: Boolean = false
+    ) {
+        fun reversed(): Seg = if (isFullCircle) this else Seg(end, start, isArc, center, radius, !ccw, false)
+
+        fun toEntity(): DxfEntity {
+            if (!isArc) return DxfEntity.Line(start, end)
+            if (isFullCircle) {
+                val p = Point2D(center.x + radius, center.y)
+                return DxfEntity.Arc(center, radius, 0.0, 360.0, true, p, p)
+            }
+            val a1 = Math.toDegrees(atan2(start.y - center.y, start.x - center.x))
+            val a2 = Math.toDegrees(atan2(end.y - center.y, end.x - center.x))
+            val (sDeg, eDeg) = if (ccw) (a1 to a2) else (a2 to a1)
+            return DxfEntity.Arc(center, radius, sDeg, eDeg, false, start, end)
+        }
+    }
     fun parseAll(inputStream: InputStream, fileName: String, quantity: Int): List<DxfPart> {
         val lines = inputStream.bufferedReader().readLines()
-        val cutRaw = mutableListOf<DxfEntity>()
-        val engraveRaw = mutableListOf<DxfEntity>()
+        val cutSegs = mutableListOf<Seg>()
+        val engraveSegs = mutableListOf<Seg>()
         var i = 0
         var inEntities = false
         var hasEntitiesMarker = false
@@ -17,11 +40,11 @@ object DxfParser {
             colorCode == 2 || layer.contains("ENGRAV") || layer.contains("MARK") ||
                 layer.contains("KENN") || layer.contains("YELLOW") || layer.contains("GRAV")
 
-        fun bulgeToArc(p1: Point2D, p2: Point2D, bulge: Double): DxfEntity {
+        fun bulgeToSeg(p1: Point2D, p2: Point2D, bulge: Double): Seg {
             val chordDx = p2.x - p1.x
             val chordDy = p2.y - p1.y
             val chordLen = hypot(chordDx, chordDy)
-            if (abs(bulge) < 1e-5 || chordLen < 1e-5) return DxfEntity.Line(p1, p2)
+            if (abs(bulge) < 1e-5 || chordLen < 1e-5) return Seg(p1, p2)
             val theta = 4.0 * atan(abs(bulge))
             val r = chordLen / (2.0 * sin(theta / 2.0))
             val distToCenter = r * cos(theta / 2.0)
@@ -32,30 +55,19 @@ object DxfParser {
             val sign = if (bulge > 0) 1.0 else -1.0
             val cx = midX + nx * distToCenter * sign
             val cy = midY + ny * distToCenter * sign
-            val a1 = Math.toDegrees(atan2(p1.y - cy, p1.x - cx))
-            val a2 = Math.toDegrees(atan2(p2.y - cy, p2.x - cx))
-            val (sDeg, eDeg) = if (bulge > 0) (a1 to a2) else (a2 to a1)
-            return DxfEntity.Arc(Point2D(cx, cy), r, sDeg, eDeg, false, p1, p2)
+            return Seg(p1, p2, isArc = true, center = Point2D(cx, cy), radius = r, ccw = bulge > 0)
         }
         while (i < lines.size) {
             val code = lines[i].trim()
             val value = lines.getOrNull(i + 1)?.trim() ?: ""
 
             if (code == "2" && value.equals("ENTITIES", ignoreCase = true)) {
-                inEntities = true
-                hasEntitiesMarker = true
-                i += 2
-                continue
+                inEntities = true; hasEntitiesMarker = true; i += 2; continue
             }
             if (code == "0" && value.equals("ENDSEC", ignoreCase = true)) {
-                inEntities = false
-                i += 2
-                continue
+                inEntities = false; i += 2; continue
             }
-            if (hasEntitiesMarker && !inEntities) {
-                i += 2
-                continue
-            }
+            if (hasEntitiesMarker && !inEntities) { i += 2; continue }
 
             if (code == "0") {
                 when (value) {
@@ -64,8 +76,7 @@ object DxfParser {
                         var layer = "0"; var colorCode = 256
                         i += 2
                         while (i < lines.size && lines[i].trim() != "0") {
-                            val c = lines[i].trim()
-                            val s = lines.getOrNull(i + 1)?.trim() ?: ""
+                            val c = lines[i].trim(); val s = lines.getOrNull(i + 1)?.trim() ?: ""
                             val v = s.toDoubleOrNull() ?: 0.0
                             when (c) {
                                 "8" -> layer = s.uppercase()
@@ -75,8 +86,8 @@ object DxfParser {
                             i += 2
                         }
                         if (!isIgnoredLayer(layer) && hypot(x2 - x1, y2 - y1) > 0.02) {
-                            val target = if (isEngravingEntity(layer, colorCode)) engraveRaw else cutRaw
-                            target.add(DxfEntity.Line(Point2D(x1, y1), Point2D(x2, y2)))
+                            val target = if (isEngravingEntity(layer, colorCode)) engraveSegs else cutSegs
+                            target.add(Seg(Point2D(x1, y1), Point2D(x2, y2)))
                         }
                     }
                     "CIRCLE" -> {
@@ -84,8 +95,7 @@ object DxfParser {
                         var layer = "0"; var colorCode = 256
                         i += 2
                         while (i < lines.size && lines[i].trim() != "0") {
-                            val c = lines[i].trim()
-                            val s = lines.getOrNull(i + 1)?.trim() ?: ""
+                            val c = lines[i].trim(); val s = lines.getOrNull(i + 1)?.trim() ?: ""
                             val v = s.toDoubleOrNull() ?: 0.0
                             when (c) {
                                 "8" -> layer = s.uppercase()
@@ -96,8 +106,8 @@ object DxfParser {
                         }
                         if (!isIgnoredLayer(layer) && r > 0.05) {
                             val p = Point2D(cx + r, cy)
-                            val target = if (isEngravingEntity(layer, colorCode)) engraveRaw else cutRaw
-                            target.add(DxfEntity.Arc(Point2D(cx, cy), r, 0.0, 360.0, true, p, p))
+                            val target = if (isEngravingEntity(layer, colorCode)) engraveSegs else cutSegs
+                            target.add(Seg(p, p, isArc = true, center = Point2D(cx, cy), radius = r, ccw = true, isFullCircle = true))
                         }
                     }
                     "ARC" -> {
@@ -105,8 +115,7 @@ object DxfParser {
                         var layer = "0"; var colorCode = 256
                         i += 2
                         while (i < lines.size && lines[i].trim() != "0") {
-                            val c = lines[i].trim()
-                            val s = lines.getOrNull(i + 1)?.trim() ?: ""
+                            val c = lines[i].trim(); val s = lines.getOrNull(i + 1)?.trim() ?: ""
                             val v = s.toDoubleOrNull() ?: 0.0
                             when (c) {
                                 "8" -> layer = s.uppercase()
@@ -118,8 +127,8 @@ object DxfParser {
                         if (!isIgnoredLayer(layer) && r > 0.05) {
                             val p1 = Point2D(cx + r * cos(Math.toRadians(a1)), cy + r * sin(Math.toRadians(a1)))
                             val p2 = Point2D(cx + r * cos(Math.toRadians(a2)), cy + r * sin(Math.toRadians(a2)))
-                            val target = if (isEngravingEntity(layer, colorCode)) engraveRaw else cutRaw
-                            target.add(DxfEntity.Arc(Point2D(cx, cy), r, a1, a2, false, p1, p2))
+                            val target = if (isEngravingEntity(layer, colorCode)) engraveSegs else cutSegs
+                            target.add(Seg(p1, p2, isArc = true, center = Point2D(cx, cy), radius = r, ccw = true))
                         }
                     }
                     "LWPOLYLINE" -> {
@@ -141,17 +150,24 @@ object DxfParser {
                             i += 2
                         }
                         if (!isIgnoredLayer(layer) && verts.size >= 2) {
-                            val target = if (isEngravingEntity(layer, colorCode)) engraveRaw else cutRaw
-                            for (k in 0 until verts.size - 1) {
-                                val v1 = verts[k]; val v2 = verts[k + 1]
-                                if (hypot(v2.pt.x - v1.pt.x, v2.pt.y - v1.pt.y) > 0.02) {
-                                    target.add(bulgeToArc(v1.pt, v2.pt, v1.bulge))
+                            val target = if (isEngravingEntity(layer, colorCode)) engraveSegs else cutSegs
+                            if (verts.size == 2 && abs(abs(verts[0].bulge) - 1.0) < 0.02 && abs(abs(verts[1].bulge) - 1.0) < 0.02) {
+                                val mid = Point2D((verts[0].pt.x + verts[1].pt.x) / 2.0, (verts[0].pt.y + verts[1].pt.y) / 2.0)
+                                val r = hypot(verts[1].pt.x - verts[0].pt.x, verts[1].pt.y - verts[0].pt.y) / 2.0
+                                val p = Point2D(mid.x + r, mid.y)
+                                target.add(Seg(p, p, isArc = true, center = mid, radius = r, ccw = true, isFullCircle = true))
+                            } else {
+                                for (k in 0 until verts.size - 1) {
+                                    val v1 = verts[k]; val v2 = verts[k + 1]
+                                    if (hypot(v2.pt.x - v1.pt.x, v2.pt.y - v1.pt.y) > 0.02) {
+                                        target.add(bulgeToSeg(v1.pt, v2.pt, v1.bulge))
+                                    }
                                 }
-                            }
-                            if (closed && verts.size > 2) {
-                                val vLast = verts.last(); val vFirst = verts.first()
-                                if (hypot(vFirst.pt.x - vLast.pt.x, vFirst.pt.y - vLast.pt.y) > 0.02) {
-                                    target.add(bulgeToArc(vLast.pt, vFirst.pt, vLast.bulge))
+                                if (closed && verts.size > 2) {
+                                    val vLast = verts.last(); val vFirst = verts.first()
+                                    if (hypot(vFirst.pt.x - vLast.pt.x, vFirst.pt.y - vLast.pt.y) > 0.02) {
+                                        target.add(bulgeToSeg(vLast.pt, vFirst.pt, vLast.bulge))
+                                    }
                                 }
                             }
                         }
@@ -185,27 +201,24 @@ object DxfParser {
                                     i += 2
                                 }
                                 verts.add(Point2D(vx, vy) to vb)
-                            } else {
-                                i += 2
-                            }
+                            } else i += 2
                         }
                         if (!isIgnoredLayer(layer) && verts.size >= 2) {
-                            val target = if (isEngravingEntity(layer, colorCode)) engraveRaw else cutRaw
+                            val target = if (isEngravingEntity(layer, colorCode)) engraveSegs else cutSegs
                             for (k in 0 until verts.size - 1) {
                                 if (hypot(verts[k + 1].first.x - verts[k].first.x, verts[k + 1].first.y - verts[k].first.y) > 0.02) {
-                                    target.add(bulgeToArc(verts[k].first, verts[k + 1].first, verts[k].second))
+                                    target.add(bulgeToSeg(verts[k].first, verts[k + 1].first, verts[k].second))
                                 }
                             }
                             if (closed && verts.size > 2 && hypot(verts.first().first.x - verts.last().first.x, verts.first().first.y - verts.last().first.y) > 0.02) {
-                                target.add(bulgeToArc(verts.last().first, verts.first().first, verts.last().second))
+                                target.add(bulgeToSeg(verts.last().first, verts.first().first, verts.last().second))
                             }
                         }
                     }
                     "SPLINE" -> {
                         val ctrlPts = mutableListOf<Point2D>()
                         val fitPts = mutableListOf<Point2D>()
-                        var cx = 0.0; var hasX = false
-                        var fx = 0.0; var hasFx = false
+                        var cx = 0.0; var hasX = false; var fx = 0.0; var hasFx = false
                         var closed = false; var layer = "0"; var colorCode = 256
                         i += 2
                         while (i < lines.size && lines[i].trim() != "0") {
@@ -223,13 +236,11 @@ object DxfParser {
                         }
                         val pts = if (fitPts.size >= 2) fitPts else ctrlPts
                         if (!isIgnoredLayer(layer) && pts.size >= 2) {
-                            val target = if (isEngravingEntity(layer, colorCode)) engraveRaw else cutRaw
+                            val target = if (isEngravingEntity(layer, colorCode)) engraveSegs else cutSegs
                             val dense = mutableListOf<Point2D>()
                             for (k in 0 until pts.size - 1) {
-                                val p0 = pts[(k - 1).coerceAtLeast(0)]
-                                val p1 = pts[k]
-                                val p2 = pts[k + 1]
-                                val p3 = pts[(k + 2).coerceAtMost(pts.size - 1)]
+                                val p0 = pts[(k - 1).coerceAtLeast(0)]; val p1 = pts[k]
+                                val p2 = pts[k + 1]; val p3 = pts[(k + 2).coerceAtMost(pts.size - 1)]
                                 for (step in 0 until 6) {
                                     val t = step / 6.0; val t2 = t * t; val t3 = t2 * t
                                     val bx = 0.5 * ((2 * p1.x) + (-p0.x + p2.x) * t + (2 * p0.x - 5 * p1.x + 4 * p2.x - p3.x) * t2 + (-p0.x + 3 * p1.x - 3 * p2.x + p3.x) * t3)
@@ -240,19 +251,17 @@ object DxfParser {
                             dense.add(pts.last())
                             for (k in 0 until dense.size - 1) {
                                 if (hypot(dense[k + 1].x - dense[k].x, dense[k + 1].y - dense[k].y) > 0.02) {
-                                    target.add(DxfEntity.Line(dense[k], dense[k + 1]))
+                                    target.add(Seg(dense[k], dense[k + 1]))
                                 }
                             }
                             if (closed && hypot(dense.first().x - dense.last().x, dense.first().y - dense.last().y) > 0.02) {
-                                target.add(DxfEntity.Line(dense.last(), dense.first()))
+                                target.add(Seg(dense.last(), dense.first()))
                             }
                         }
                     }
-
                     "ELLIPSE" -> {
                         var cx = 0.0; var cy = 0.0; var mx = 1.0; var my = 0.0; var ratio = 1.0
-                        var pStart = 0.0; var pEnd = 2.0 * PI
-                        var layer = "0"; var colorCode = 256
+                        var pStart = 0.0; var pEnd = 2.0 * PI; var layer = "0"; var colorCode = 256
                         i += 2
                         while (i < lines.size && lines[i].trim() != "0") {
                             val c = lines[i].trim(); val s = lines.getOrNull(i + 1)?.trim() ?: ""
@@ -266,24 +275,17 @@ object DxfParser {
                             i += 2
                         }
                         if (!isIgnoredLayer(layer)) {
-                            val target = if (isEngravingEntity(layer, colorCode)) engraveRaw else cutRaw
-                            val a = hypot(mx, my)
-                            val b = a * ratio
-                            val rot = atan2(my, mx)
+                            val target = if (isEngravingEntity(layer, colorCode)) engraveSegs else cutSegs
+                            val a = hypot(mx, my); val b = a * ratio; val rot = atan2(my, mx)
                             var sweep = pEnd - pStart
                             if (sweep <= 0.0) sweep += 2.0 * PI
-                            val steps = 36
                             var prevPt: Point2D? = null
-                            for (sIdx in 0..steps) {
-                                val t = pStart + sweep * sIdx / steps
+                            for (sIdx in 0..36) {
+                                val t = pStart + sweep * sIdx / 36.0
                                 val lx = a * cos(t); val ly = b * sin(t)
-                                val wx = cx + lx * cos(rot) - ly * sin(rot)
-                                val wy = cy + lx * sin(rot) + ly * cos(rot)
-                                val curPt = Point2D(wx, wy)
+                                val curPt = Point2D(cx + lx * cos(rot) - ly * sin(rot), cy + lx * sin(rot) + ly * cos(rot))
                                 prevPt?.let { p ->
-                                    if (hypot(curPt.x - p.x, curPt.y - p.y) > 0.02) {
-                                        target.add(DxfEntity.Line(p, curPt))
-                                    }
+                                    if (hypot(curPt.x - p.x, curPt.y - p.y) > 0.02) target.add(Seg(p, curPt))
                                 }
                                 prevPt = curPt
                             }
@@ -291,16 +293,125 @@ object DxfParser {
                     }
                     else -> i += 2
                 }
-            } else {
-                i += 2
-            }
+            } else i += 2
         }
-        return buildPartsFromEntities(cutRaw, engraveRaw, fileName, quantity)
+        return buildPartsFromSegs(cutSegs, engraveSegs, fileName, quantity)
     }
     private fun isIgnoredLayer(layer: String): Boolean =
         layer == "DEFPOINTS" || layer.contains("DIM") || layer.contains("AXIS") ||
             layer.contains("RAMKA") || layer.contains("FRAME") || layer.contains("TEXT")
 
+    private fun chainSegs(segs: List<Seg>, tol: Double = 0.35): List<List<Seg>> {
+        val rem = segs.toMutableList()
+        val chains = mutableListOf<List<Seg>>()
+        while (rem.isNotEmpty()) {
+            val first = rem.removeAt(0)
+            if (first.isFullCircle) { chains.add(listOf(first)); continue }
+            val chain = mutableListOf(first)
+            while (true) {
+                val tail = chain.last().end
+                val idx = rem.indexOfFirst {
+                    !it.isFullCircle && (hypot(it.start.x - tail.x, it.start.y - tail.y) < tol || hypot(it.end.x - tail.x, it.end.y - tail.y) < tol)
+                }
+                if (idx != -1) {
+                    val nextSeg = rem.removeAt(idx)
+                    if (hypot(nextSeg.start.x - tail.x, nextSeg.start.y - tail.y) < tol) chain.add(nextSeg)
+                    else chain.add(nextSeg.reversed())
+                } else break
+            }
+            while (true) {
+                val head = chain.first().start
+                val idx = rem.indexOfFirst {
+                    !it.isFullCircle && (hypot(it.end.x - head.x, it.end.y - head.y) < tol || hypot(it.start.x - head.x, it.start.y - head.y) < tol)
+                }
+                if (idx != -1) {
+                    val prevSeg = rem.removeAt(idx)
+                    if (hypot(prevSeg.end.x - head.x, prevSeg.end.y - head.y) < tol) chain.add(0, prevSeg)
+                    else chain.add(0, prevSeg.reversed())
+                } else break
+            }
+            if (chain.size >= 2) {
+                val gap = hypot(chain.first().start.x - chain.last().end.x, chain.first().start.y - chain.last().end.y)
+                if (gap in 0.02..1.0) {
+                    chain.add(Seg(chain.last().end, chain.first().start))
+                }
+            }
+            chains.add(chain)
+        }
+        return chains
+    }
+
+    private fun isChainClosed(chain: List<Seg>, tol: Double = 1.05): Boolean {
+        if (chain.isEmpty()) return false
+        if (chain.size == 1 && chain.first().isFullCircle) return true
+        if (chain.size < 2) return false
+        return hypot(chain.first().start.x - chain.last().end.x, chain.first().start.y - chain.last().end.y) <= tol
+    }
+    private fun roundSharpCorners(chain: List<Seg>, radiusMm: Double = 0.20): List<Seg> {
+        if (chain.size < 2) return chain
+        val closed = isChainClosed(chain, 1.05)
+        val n = chain.size
+        val trimStart = DoubleArray(n)
+        val trimEnd = DoubleArray(n)
+        val cornerArcs = arrayOfNulls<Seg>(n)
+
+        for (i in 0 until n) {
+            val nextIdx = (i + 1) % n
+            if (!closed && nextIdx == 0) break
+            val s1 = chain[i]
+            val s2 = chain[nextIdx]
+            if (s1.isArc || s2.isArc) continue
+
+            val len1 = hypot(s1.end.x - s1.start.x, s1.end.y - s1.start.y)
+            val len2 = hypot(s2.end.x - s2.start.x, s2.end.y - s2.start.y)
+            if (len1 < radiusMm * 2.5 || len2 < radiusMm * 2.5) continue
+
+            val u1x = (s1.start.x - s1.end.x) / len1
+            val u1y = (s1.start.y - s1.end.y) / len1
+            val u2x = (s2.end.x - s2.start.x) / len2
+            val u2y = (s2.end.y - s2.start.y) / len2
+
+            val dot = (u1x * u2x + u1y * u2y).coerceIn(-1.0, 1.0)
+            val angle = acos(dot)
+            if (angle in 0.15..2.70) {
+                val halfAng = angle / 2.0
+                val tanDist = (radiusMm / tan(halfAng)).coerceAtMost(minOf(len1, len2) * 0.4)
+                val actualR = tanDist * tan(halfAng)
+                if (actualR >= 0.05) {
+                    trimEnd[i] = tanDist
+                    trimStart[nextIdx] = tanDist
+
+                    val pArcStart = Point2D(s1.end.x + u1x * tanDist, s1.end.y + u1y * tanDist)
+                    val pArcEnd = Point2D(s2.start.x + u2x * tanDist, s2.start.y + u2y * tanDist)
+                    val bisX = u1x + u2x
+                    val bisY = u1y + u2y
+                    val bisLen = hypot(bisX, bisY).takeIf { it > 1e-6 } ?: 1.0
+                    val distToCenter = actualR / sin(halfAng)
+                    val cx = s1.end.x + (bisX / bisLen) * distToCenter
+                    val cy = s1.end.y + (bisY / bisLen) * distToCenter
+                    val cross = (-u1x) * u2y - (-u1y) * u2x
+                    cornerArcs[i] = Seg(pArcStart, pArcEnd, isArc = true, center = Point2D(cx, cy), radius = actualR, ccw = cross > 0.0)
+                }
+            }
+        }
+
+        val out = mutableListOf<Seg>()
+        for (i in 0 until n) {
+            val s = chain[i]
+            if (s.isArc) {
+                out.add(s)
+            } else {
+                val len = hypot(s.end.x - s.start.x, s.end.y - s.start.y).takeIf { it > 1e-6 } ?: 1.0
+                val dx = (s.end.x - s.start.x) / len
+                val dy = (s.end.y - s.start.y) / len
+                val ns = Point2D(s.start.x + dx * trimStart[i], s.start.y + dy * trimStart[i])
+                val ne = Point2D(s.end.x - dx * trimEnd[i], s.end.y - dy * trimEnd[i])
+                if (hypot(ne.x - ns.x, ne.y - ns.y) > 0.01) out.add(Seg(ns, ne))
+            }
+            cornerArcs[i]?.let { out.add(it) }
+        }
+        return out
+    }
     private data class BBox(val minX: Double, val minY: Double, val maxX: Double, val maxY: Double) {
         val width get() = maxX - minX
         val height get() = maxY - minY
@@ -343,63 +454,35 @@ object DxfParser {
         }
         return if (x1 == Double.MAX_VALUE) BBox(0.0, 0.0, 0.0, 0.0) else BBox(x1, y1, x2, y2)
     }
-
-    private fun chainEntities(entities: List<DxfEntity>, tol: Double = 0.5): List<List<DxfEntity>> {
-        val rem = entities.toMutableList()
-        val chains = mutableListOf<List<DxfEntity>>()
-        while (rem.isNotEmpty()) {
-            val first = rem.removeAt(0)
-            if (first is DxfEntity.Arc && first.isFullCircle) { chains.add(listOf(first)); continue }
-            val chain = mutableListOf(first)
-            while (true) {
-                val tail = chain.last().end
-                val idx = rem.indexOfFirst {
-                    !(it is DxfEntity.Arc && it.isFullCircle) &&
-                        (hypot(it.start.x - tail.x, it.start.y - tail.y) < tol || hypot(it.end.x - tail.x, it.end.y - tail.y) < tol)
-                }
-                if (idx != -1) {
-                    val nextEnt = rem.removeAt(idx)
-                    if (hypot(nextEnt.start.x - tail.x, nextEnt.start.y - tail.y) < tol) chain.add(nextEnt)
-                    else if (nextEnt is DxfEntity.Line) chain.add(DxfEntity.Line(nextEnt.end, nextEnt.start))
-                    else if (nextEnt is DxfEntity.Arc) chain.add(nextEnt.copy(start = nextEnt.end, end = nextEnt.start))
-                } else break
-            }
-            while (true) {
-                val head = chain.first().start
-                val idx = rem.indexOfFirst {
-                    !(it is DxfEntity.Arc && it.isFullCircle) &&
-                        (hypot(it.end.x - head.x, it.end.y - head.y) < tol || hypot(it.start.x - head.x, it.start.y - head.y) < tol)
-                }
-                if (idx != -1) {
-                    val prevEnt = rem.removeAt(idx)
-                    if (hypot(prevEnt.end.x - head.x, prevEnt.end.y - head.y) < tol) chain.add(0, prevEnt)
-                    else if (prevEnt is DxfEntity.Line) chain.add(0, DxfEntity.Line(prevEnt.end, prevEnt.start))
-                    else if (prevEnt is DxfEntity.Arc) chain.add(0, prevEnt.copy(start = prevEnt.end, end = prevEnt.start))
-                } else break
-            }
-            chains.add(chain)
-        }
-        return chains
-    }
-
-    private fun isChainClosed(chain: List<DxfEntity>, tol: Double = 0.5): Boolean {
-        if (chain.isEmpty()) return false
-        if (chain.size == 1 && chain.first() is DxfEntity.Arc && (chain.first() as DxfEntity.Arc).isFullCircle) return true
-        if (chain.size < 2) return false
-        return hypot(chain.first().start.x - chain.last().end.x, chain.first().start.y - chain.last().end.y) <= tol
-    }
     fun buildPartsFromEntities(
         cutEntities: List<DxfEntity>,
         engraveEntities: List<DxfEntity>,
         fileName: String,
         quantity: Int
     ): List<DxfPart> {
-        val tol = 0.5
-        val allCutChains = chainEntities(cutEntities, tol)
+        fun toSegs(es: List<DxfEntity>): List<Seg> = es.map { e ->
+            when (e) {
+                is DxfEntity.Line -> Seg(e.start, e.end)
+                is DxfEntity.Arc -> Seg(e.start, e.end, true, e.center, e.radius, ccw = true, isFullCircle = e.isFullCircle)
+            }
+        }
+        return buildPartsFromSegs(toSegs(cutEntities), toSegs(engraveEntities), fileName, quantity)
+    }
+
+    private fun buildPartsFromSegs(
+        cutSegs: List<Seg>,
+        engraveSegs: List<Seg>,
+        fileName: String,
+        quantity: Int
+    ): List<DxfPart> {
+        val allCutChains = chainSegs(cutSegs, 0.35).map { roundSharpCorners(it, 0.20) }
         if (allCutChains.isEmpty()) return emptyList()
-        val closedChains = allCutChains.filter { isChainClosed(it, tol) }
-        val chains = if (closedChains.isNotEmpty()) closedChains else allCutChains
-        val engraveChains = chainEntities(engraveEntities, tol).map { it to getBBox(it) }
+        val closedChains = allCutChains.filter { isChainClosed(it, 1.05) }
+        val chains = (if (closedChains.isNotEmpty()) closedChains else allCutChains)
+            .map { chain -> chain.map { it.toEntity() } }
+        val engraveChains = chainSegs(engraveSegs, 0.35)
+            .map { chain -> chain.map { it.toEntity() } }
+            .map { it to getBBox(it) }
 
         val sorted = chains.map { it to getBBox(it) }.sortedByDescending { it.second.area }
         val used = BooleanArray(sorted.size)
@@ -443,5 +526,3 @@ object DxfParser {
         return resultParts
     }
 }
-
-
