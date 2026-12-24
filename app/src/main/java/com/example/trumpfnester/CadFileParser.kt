@@ -714,6 +714,8 @@ object CadFileParser {
         }
     }
 
+    private fun isUnitDummyCoord(v: Double): Boolean = abs(v) < 1e-6 || abs(v - 1.0) < 1e-6
+
     private fun scanUncompressedDwgStream(stream: ByteArray, out: MutableList<DxfEntity>) {
         if (stream.size < 64) return
         val n = stream.size
@@ -724,22 +726,22 @@ object CadFileParser {
                 br.bitPos += bitOff
                 val typeCode = br.readBitShort()
                 when (typeCode) {
-                    // DWG LINE (19): строго проверяем, что Z1 == 0.0 и Z2 == 0.0 и координаты лежат в инженерном диапазоне
                     19 -> {
                         val x1 = br.readBitDouble(); val y1 = br.readBitDouble(); val z1 = br.readBitDouble()
                         val x2 = br.readBitDouble(); val y2 = br.readBitDouble(); val z2 = br.readBitDouble()
-                        if (x1.isFinite() && y1.isFinite() && x2.isFinite() && y2.isFinite() &&
+                        val allUnitDummy = isUnitDummyCoord(x1) && isUnitDummyCoord(y1) && isUnitDummyCoord(x2) && isUnitDummyCoord(y2)
+                        if (!allUnitDummy &&
+                            x1.isFinite() && y1.isFinite() && x2.isFinite() && y2.isFinite() &&
                             z1 == 0.0 && z2 == 0.0 &&
                             abs(x1) in 0.0..5000.0 && abs(y1) in 0.0..5000.0 &&
                             abs(x2) in 0.0..5000.0 && abs(y2) in 0.0..5000.0
                         ) {
                             val len = hypot(x2 - x1, y2 - y1)
-                            if (len in 0.5..4000.0) {
+                            if (len in 1.5..4000.0) {
                                 out.add(DxfEntity.Line(Point2D(x1, y1), Point2D(x2, y2)))
                             }
                         }
                     }
-                    // DWG LWPOLYLINE (77): флаг (BS) + число вершин (BL) + пары вершин (2RD)
                     77 -> {
                         val flag = br.readBitShort()
                         if (flag in 0..512) {
@@ -760,7 +762,7 @@ object CadFileParser {
                                 if (ok && pts.size >= 3) {
                                     val spanX = pts.maxOf { it.x } - pts.minOf { it.x }
                                     val spanY = pts.maxOf { it.y } - pts.minOf { it.y }
-                                    if (spanX in 1.0..4000.0 || spanY in 1.0..4000.0) {
+                                    if (spanX in 1.5..4000.0 && spanY in 1.5..4000.0) {
                                         for (k in 0 until pts.size - 1) {
                                             if (hypot(pts[k + 1].x - pts[k].x, pts[k + 1].y - pts[k].y) > 0.02) {
                                                 out.add(DxfEntity.Line(pts[k], pts[k + 1]))
@@ -790,34 +792,20 @@ object CadFileParser {
         }
 
         if (rawBytes.size < 256) return emptyList()
+        val headVer = String(rawBytes, 0, minOf(6, rawBytes.size), StandardCharsets.ISO_8859_1)
         val cutEntities = mutableListOf<DxfEntity>()
 
-        // Проходим по страницам данных DWG (шаг 0x100 / 0x200) и распаковываем LZ77-потоки
-        var pageOffset = 0x100
-        while (pageOffset + 64 < rawBytes.size) {
-            val firstByte = rawBytes[pageOffset].toInt() and 0xFF
-            if ((firstByte and 0xF0) == 0x00 || firstByte in 0x10..0x3F) {
-                val blockLen = minOf(65536, rawBytes.size - pageOffset)
-                val unpacked = decompressDwgLz77Page(rawBytes, pageOffset, blockLen)
-                if (unpacked.size > 128) {
-                    scanUncompressedDwgStream(unpacked, cutEntities)
-                }
-            }
-            pageOffset += 0x100
-        }
-
-        // Также сканируем несжатые области R2000 (AC1015)
-        val headVer = String(rawBytes, 0, minOf(6, rawBytes.size), StandardCharsets.ISO_8859_1)
+        // Сканируем только несжатые файлы R2000 (AC1015); для R2004+ (AC1018..AC1032) на следующем этапе подключим LibreDWG
         if (headVer == "AC1015") {
             scanUncompressedDwgStream(rawBytes, cutEntities)
         }
 
-        // Оставляем только реальные связанные замкнутые контуры (отсекаем одиночные случайные совпадения)
         if (cutEntities.size < 3) return emptyList()
         val parts = DxfParser.buildPartsFromEntities(cutEntities, emptyList(), fileName, quantity)
-        return parts.filter { it.contours.any { c -> !c.isHole && c.entities.size >= 3 } }
+        return parts.filter { it.width >= 2.0 && it.height >= 2.0 && it.contours.any { c -> !c.isHole && c.entities.size >= 3 } }
     }
 }
+
 
 
 
