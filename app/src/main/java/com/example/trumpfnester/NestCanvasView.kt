@@ -536,8 +536,8 @@ fun NestCanvasBox(
                                     selectionBoxEnd = Offset(curSx, curSy)
                                 } else if (draggingIndices.isNotEmpty()) {
                                     if (latestSelectedIndices != draggingIndices) onSelectedIndicesChange(draggingIndices)
-                                    val dxMm = (delta.x / latestZoomScale) / baseScale
-                                    val dyMm = (delta.y / latestZoomScale) / baseScale
+                                    val dxMm = ((delta.x / latestZoomScale) / baseScale).toDouble()
+                                    val dyMm = ((delta.y / latestZoomScale) / baseScale).toDouble()
 
                                     fun shiftList(base: List<PlacedPart>, sx: Double, sy: Double): MutableList<PlacedPart> {
                                         val res = base.toMutableList()
