@@ -3,7 +3,7 @@ package com.example.trumpfnester
 import java.io.InputStream
 import kotlin.math.*
 
-// === БЛОК 1: ВНУТРЕННИЕ СТРУКТУРЫ СЕГМЕНТОВ И ПЕРЕВОД ДУГ ===
+// === БЛОК 1: ВНУТРЕННИЕ СТРУКТУРЫ СЕГМЕНТОВ И ОТЛОЖЕННЫХ ВСТАВОК БЛОКОВ ===
 object DxfParser {
 
     private data class Seg(
@@ -30,11 +30,21 @@ object DxfParser {
         }
     }
 
+    private data class PendingInsert(
+        val blockName: String,
+        val insX: Double,
+        val insY: Double,
+        val scaleX: Double,
+        val scaleY: Double,
+        val rotDeg: Double
+    )
+
     private data class RawBlock(
         val baseX: Double,
         val baseY: Double,
         val cutSegs: List<Seg>,
-        val engraveSegs: List<Seg>
+        val engraveSegs: List<Seg>,
+        val inserts: List<PendingInsert>
     )
 
     private fun isEngravingEntity(layer: String, colorCode: Int): Boolean =
@@ -65,7 +75,7 @@ object DxfParser {
         entityType: String,
         cutOut: MutableList<Seg>,
         engraveOut: MutableList<Seg>,
-        blocks: Map<String, RawBlock>
+        insertsOut: MutableList<PendingInsert>
     ): Int {
         var i = startIdx
         when (entityType) {
@@ -170,11 +180,10 @@ object DxfParser {
                     }
                 }
             }
-            else -> i = parseComplexEntity(lines, i, entityType, cutOut, engraveOut, blocks)
+            else -> i = parseComplexEntity(lines, i, entityType, cutOut, engraveOut, insertsOut)
         }
         return i
     }
-
     // === БЛОК 3: СЛОЖНЫЕ ПРИМИТИВЫ (POLYLINE, SPLINE, ELLIPSE, ВСТАВКИ БЛОКОВ INSERT) ===
     private fun parseComplexEntity(
         lines: List<String>,
@@ -182,7 +191,7 @@ object DxfParser {
         entityType: String,
         cutOut: MutableList<Seg>,
         engraveOut: MutableList<Seg>,
-        blocks: Map<String, RawBlock>
+        insertsOut: MutableList<PendingInsert>
     ): Int {
         var i = startIdx
         when (entityType) {
@@ -321,22 +330,8 @@ object DxfParser {
                     }
                     i += 2
                 }
-                val blk = blocks[blockName]
-                if (blk != null && !isIgnoredLayer(layer)) {
-                    val rad = Math.toRadians(rotDeg); val cosA = cos(rad); val sinA = sin(rad)
-                    fun xform(pt: Point2D): Point2D {
-                        val lx = (pt.x - blk.baseX) * scaleX
-                        val ly = (pt.y - blk.baseY) * scaleY
-                        return Point2D(insX + lx * cosA - ly * sinA, insY + lx * sinA + ly * cosA)
-                    }
-                    fun xformSeg(seg: Seg): Seg {
-                        val ns = xform(seg.start); val ne = xform(seg.end); val nc = xform(seg.center)
-                        val nr = seg.radius * abs(scaleX)
-                        val flipCcw = (scaleX * scaleY) < 0.0
-                        return Seg(ns, ne, seg.isArc, nc, nr, if (flipCcw) !seg.ccw else seg.ccw, seg.isFullCircle)
-                    }
-                    blk.cutSegs.forEach { cutOut.add(xformSeg(it)) }
-                    blk.engraveSegs.forEach { engraveOut.add(xformSeg(it)) }
+                if (blockName.isNotEmpty() && !isIgnoredLayer(layer)) {
+                    insertsOut.add(PendingInsert(blockName, insX, insY, scaleX, scaleY, rotDeg))
                 }
             }
             else -> i += 2
@@ -344,7 +339,7 @@ object DxfParser {
         return i
     }
 
-    // === БЛОК 4: ГЛАВНЫЙ ПАРСЕР ФАЙЛА DXF (ПЛОСКИЙ ОДНОПРОХОДНЫЙ РАЗБОР BLOCKS + ENTITIES) ===
+    // === БЛОК 4: ГЛАВНЫЙ ПАРСЕР ФАЙЛА DXF (С РЕКУРСИВНЫМ РАСКРЫТИЕМ ВЛОЖЕННЫХ БЛОКОВ) ===
     private fun isSystemOrDimBlock(name: String): Boolean {
         val up = name.uppercase()
         return up.startsWith("*MODEL_SPACE") ||
@@ -355,11 +350,43 @@ object DxfParser {
             up.startsWith("_DOT")
     }
 
+    private fun resolveBlockRecursive(
+        blockName: String,
+        blocks: Map<String, RawBlock>,
+        depth: Int = 0
+    ): Pair<List<Seg>, List<Seg>> {
+        if (depth > 12) return emptyList<Seg>() to emptyList()
+        val blk = blocks[blockName] ?: return emptyList<Seg>() to emptyList()
+        val totalCut = blk.cutSegs.toMutableList()
+        val totalEng = blk.engraveSegs.toMutableList()
+
+        for (ins in blk.inserts) {
+            val childBlk = blocks[ins.blockName] ?: continue
+            val (childCut, childEng) = resolveBlockRecursive(ins.blockName, blocks, depth + 1)
+            val rad = Math.toRadians(ins.rotDeg); val cosA = cos(rad); val sinA = sin(rad)
+            fun xform(pt: Point2D): Point2D {
+                val lx = (pt.x - childBlk.baseX) * ins.scaleX
+                val ly = (pt.y - childBlk.baseY) * ins.scaleY
+                return Point2D(ins.insX + lx * cosA - ly * sinA, ins.insY + lx * sinA + ly * cosA)
+            }
+            fun xformSeg(seg: Seg): Seg {
+                val ns = xform(seg.start); val ne = xform(seg.end); val nc = xform(seg.center)
+                val nr = seg.radius * abs(ins.scaleX)
+                val flipCcw = (ins.scaleX * ins.scaleY) < 0.0
+                return Seg(ns, ne, seg.isArc, nc, nr, if (flipCcw) !seg.ccw else seg.ccw, seg.isFullCircle)
+            }
+            childCut.forEach { totalCut.add(xformSeg(it)) }
+            childEng.forEach { totalEng.add(xformSeg(it)) }
+        }
+        return totalCut to totalEng
+    }
+
     fun parseAll(inputStream: InputStream, fileName: String, quantity: Int): List<DxfPart> {
         val lines = inputStream.bufferedReader().readLines()
         val blocks = mutableMapOf<String, RawBlock>()
         val cutSegs = mutableListOf<Seg>()
         val engraveSegs = mutableListOf<Seg>()
+        val rootInserts = mutableListOf<PendingInsert>()
 
         var i = 0
         var inBlocksSection = false
@@ -371,32 +398,23 @@ object DxfParser {
         var currentBlockY = 0.0
         var currentBlockCut = mutableListOf<Seg>()
         var currentBlockEng = mutableListOf<Seg>()
+        var currentBlockInserts = mutableListOf<PendingInsert>()
 
         while (i < lines.size) {
             val code = lines[i].trim()
             val value = lines.getOrNull(i + 1)?.trim() ?: ""
 
             if (code == "2" && value.equals("BLOCKS", true)) {
-                hasSectionMarkers = true
-                inBlocksSection = true
-                inEntitiesSection = false
-                i += 2
-                continue
+                hasSectionMarkers = true; inBlocksSection = true; inEntitiesSection = false
+                i += 2; continue
             }
             if (code == "2" && value.equals("ENTITIES", true)) {
-                hasSectionMarkers = true
-                inBlocksSection = false
-                inEntitiesSection = true
-                currentBlockName = null
-                i += 2
-                continue
+                hasSectionMarkers = true; inBlocksSection = false; inEntitiesSection = true; currentBlockName = null
+                i += 2; continue
             }
             if (code == "0" && value.equals("ENDSEC", true)) {
-                inBlocksSection = false
-                inEntitiesSection = false
-                currentBlockName = null
-                i += 2
-                continue
+                inBlocksSection = false; inEntitiesSection = false; currentBlockName = null
+                i += 2; continue
             }
 
             if (inBlocksSection && code == "0" && value == "BLOCK") {
@@ -412,11 +430,8 @@ object DxfParser {
                     i += 2
                 }
                 if (bName.isNotEmpty() && !isSystemOrDimBlock(bName)) {
-                    currentBlockName = bName
-                    currentBlockX = bx
-                    currentBlockY = by
-                    currentBlockCut = mutableListOf()
-                    currentBlockEng = mutableListOf()
+                    currentBlockName = bName; currentBlockX = bx; currentBlockY = by
+                    currentBlockCut = mutableListOf(); currentBlockEng = mutableListOf(); currentBlockInserts = mutableListOf()
                 } else {
                     currentBlockName = null
                 }
@@ -425,32 +440,47 @@ object DxfParser {
 
             if (inBlocksSection && code == "0" && value == "ENDBLK") {
                 currentBlockName?.let { bName ->
-                    blocks[bName] = RawBlock(currentBlockX, currentBlockY, currentBlockCut, currentBlockEng)
+                    blocks[bName] = RawBlock(currentBlockX, currentBlockY, currentBlockCut, currentBlockEng, currentBlockInserts)
                 }
-                currentBlockName = null
-                i += 2
-                continue
+                currentBlockName = null; i += 2; continue
             }
 
             if (inBlocksSection && code == "0") {
                 if (currentBlockName != null) {
-                    i = parseSingleEntity(lines, i, value, currentBlockCut, currentBlockEng, blocks)
-                } else {
-                    i += 2
-                }
+                    i = parseSingleEntity(lines, i, value, currentBlockCut, currentBlockEng, currentBlockInserts)
+                } else i += 2
                 continue
             }
 
             if ((inEntitiesSection || !hasSectionMarkers) && code == "0") {
-                i = parseSingleEntity(lines, i, value, cutSegs, engraveSegs, blocks)
+                i = parseSingleEntity(lines, i, value, cutSegs, engraveSegs, rootInserts)
                 continue
             }
 
             i += 2
         }
+
+        for (ins in rootInserts) {
+            val blk = blocks[ins.blockName] ?: continue
+            val (blkCut, blkEng) = resolveBlockRecursive(ins.blockName, blocks)
+            val rad = Math.toRadians(ins.rotDeg); val cosA = cos(rad); val sinA = sin(rad)
+            fun xform(pt: Point2D): Point2D {
+                val lx = (pt.x - blk.baseX) * ins.scaleX
+                val ly = (pt.y - blk.baseY) * ins.scaleY
+                return Point2D(ins.insX + lx * cosA - ly * sinA, ins.insY + lx * sinA + ly * cosA)
+            }
+            fun xformSeg(seg: Seg): Seg {
+                val ns = xform(seg.start); val ne = xform(seg.end); val nc = xform(seg.center)
+                val nr = seg.radius * abs(ins.scaleX)
+                val flipCcw = (ins.scaleX * ins.scaleY) < 0.0
+                return Seg(ns, ne, seg.isArc, nc, nr, if (flipCcw) !seg.ccw else seg.ccw, seg.isFullCircle)
+            }
+            blkCut.forEach { cutSegs.add(xformSeg(it)) }
+            blkEng.forEach { engraveSegs.add(xformSeg(it)) }
+        }
+
         return buildPartsFromSegs(cutSegs, engraveSegs, fileName, quantity)
     }
-
 
     // === БЛОК 5: СШИВКА ЦЕПОЧЕК (0.85 ММ), АВТОЗАМЫКАНИЕ ДО 1.5 ММ И СКРУГЛЕНИЕ УГЛОВ R0.20 ===
     private fun isIgnoredLayer(layer: String): Boolean =
@@ -504,6 +534,7 @@ object DxfParser {
         if (chain.size < 2) return false
         return hypot(chain.first().start.x - chain.last().end.x, chain.first().start.y - chain.last().end.y) <= tol
     }
+
     private fun roundSharpCorners(chain: List<Seg>, radiusMm: Double = 0.20): List<Seg> {
         if (chain.size < 2) return chain
         val closed = isChainClosed(chain, 1.55)
@@ -560,6 +591,7 @@ object DxfParser {
         }
         return out
     }
+
     // === БЛОК 6: РАСЧЁТ ГАБАРИТОВ КОНТУРА И СБОРКА ДЕТАЛИ DxfPart ===
     private data class BBox(val minX: Double, val minY: Double, val maxX: Double, val maxY: Double) {
         val width get() = maxX - minX
@@ -618,6 +650,7 @@ object DxfParser {
         }
         return buildPartsFromSegs(toSegs(cutEntities), toSegs(engraveEntities), fileName, quantity)
     }
+
     private fun buildPartsFromSegs(
         cutSegs: List<Seg>,
         engraveSegs: List<Seg>,
@@ -678,3 +711,6 @@ object DxfParser {
         return resultParts
     }
 }
+
+
+
