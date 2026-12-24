@@ -49,9 +49,7 @@ fun getPartBoundsMm(p: PlacedPart): List<Double> {
     )
 }
 
-// Генерирует жёлтые линии штриховки внутри замкнутого контура по клику
-fun buildHatchContourForClosedContour(contour: DxfContour, stepMm: Double = 4.0): DxfContour? {
-    if (contour.entities.isEmpty()) return null
+private fun contourToPolygon(contour: DxfContour): List<Point2D> {
     val poly = mutableListOf<Point2D>()
     contour.entities.forEach { ent ->
         when (ent) {
@@ -60,7 +58,7 @@ fun buildHatchContourForClosedContour(contour: DxfContour, stepMm: Double = 4.0)
                 poly.add(ent.end)
             }
             is DxfEntity.Arc -> {
-                val steps = if (ent.isFullCircle) 36 else 12
+                val steps = if (ent.isFullCircle) 48 else 16
                 val startRad = Math.toRadians(ent.startAngleDeg)
                 val sweepDeg = if (ent.isFullCircle) 360.0 else ((ent.endAngleDeg - ent.startAngleDeg + 360.0) % 360.0)
                 for (i in 0..steps) {
@@ -70,66 +68,87 @@ fun buildHatchContourForClosedContour(contour: DxfContour, stepMm: Double = 4.0)
             }
         }
     }
-    if (poly.size < 3) return null
-    val minX = poly.minOf { it.x }
-    val maxX = poly.maxOf { it.x }
-    val minY = poly.minOf { it.y }
-    val maxY = poly.maxOf { it.y }
-    if (maxX - minX < 1.0 || maxY - minY < 1.0) return null
+    return poly
+}
 
+private fun isPointInPolygon(px: Double, py: Double, poly: List<Point2D>): Boolean {
+    if (poly.size < 3) return false
+    var inside = false
+    var j = poly.size - 1
+    for (i in poly.indices) {
+        val xi = poly[i].x; val yi = poly[i].y
+        val xj = poly[j].x; val yj = poly[j].y
+        val intersect = ((yi > py) != (yj > py)) && (px < (xj - xi) * (py - yi) / ((yj - yi).takeIf { abs(it) > 1e-9 } ?: 1e-9) + xi)
+        if (intersect) inside = !inside
+        j = i
+    }
+    return inside
+}
+fun buildHatchForTargetContour(
+    part: DxfPart,
+    targetContour: DxfContour,
+    stepMm: Double = 0.5
+): DxfContour? {
+    val targetPoly = contourToPolygon(targetContour)
+    if (targetPoly.size < 3) return null
+
+    val allPolys = part.contours.filter { !it.isEngraving }.map { contourToPolygon(it) }.filter { it.size >= 3 }
+
+    val minX = targetPoly.minOf { it.x }
+    val maxX = targetPoly.maxOf { it.x }
+    val minY = targetPoly.minOf { it.y }
+    val maxY = targetPoly.maxOf { it.y }
+    if (maxX - minX < 0.5 || maxY - minY < 0.5) return null
+
+    val effStep = stepMm.coerceAtLeast(0.25)
     val hatchLines = mutableListOf<DxfEntity>()
-    var y = minY + stepMm
-    while (y < maxY - 0.5) {
+    var y = minY + effStep
+    while (y < maxY - 0.1) {
         val xs = mutableListOf<Double>()
-        for (i in poly.indices) {
-            val a = poly[i]
-            val b = poly[(i + 1) % poly.size]
-            if ((a.y <= y && b.y > y) || (b.y <= y && a.y > y)) {
-                val t = (y - a.y) / (b.y - a.y)
-                xs.add(a.x + t * (b.x - a.x))
+        allPolys.forEach { poly ->
+            for (i in poly.indices) {
+                val a = poly[i]
+                val b = poly[(i + 1) % poly.size]
+                if ((a.y <= y && b.y > y) || (b.y <= y && a.y > y)) {
+                    val t = (y - a.y) / (b.y - a.y)
+                    xs.add(a.x + t * (b.x - a.x))
+                }
             }
         }
         xs.sort()
         var k = 0
         while (k + 1 < xs.size) {
-            val x1 = xs[k] + 0.4
-            val x2 = xs[k + 1] - 0.4
-            if (x2 - x1 > 0.8) {
+            val x1 = xs[k] + 0.15
+            val x2 = xs[k + 1] - 0.15
+            val midX = (x1 + x2) / 2.0
+            if (x2 - x1 > 0.2 && isPointInPolygon(midX, y, targetPoly)) {
                 hatchLines.add(DxfEntity.Line(Point2D(x1, y), Point2D(x2, y)))
             }
             k += 2
         }
-        y += stepMm
+        y += effStep
     }
     return if (hatchLines.isNotEmpty()) DxfContour(entities = hatchLines, isHole = false, isEngraving = true) else null
 }
 
-// Находит закрытый контур внутри детали по точке клика на листе и добавляет/убирает жёлтую штриховку
-fun toggleHatchAtPoint(placed: PlacedPart, sheetX: Double, sheetY: Double): PlacedPart {
+private fun sheetToLocal(placed: PlacedPart, sheetX: Double, sheetY: Double): Point2D {
     val rad = Math.toRadians(placed.rotationAngle)
-    val cosA = cos(rad)
-    val sinA = sin(rad)
+    val cosA = cos(rad); val sinA = sin(rad)
     val mx = if (placed.mirrorX) -1.0 else 1.0
     val my = if (placed.mirrorY) -1.0 else 1.0
+    val dx = sheetX - placed.x; val dy = sheetY - placed.y
+    return Point2D((dx * cosA + dy * sinA) * mx, (-dx * sinA + dy * cosA) * my)
+}
 
-    val dx = sheetX - placed.x
-    val dy = sheetY - placed.y
-    val localX = (dx * cosA + dy * sinA) * mx
-    val localY = (-dx * sinA + dy * cosA) * my
-
-    // Ищем самый маленький замкнутый контур резки, содержащий точку клика
+fun toggleHatchAtPoint(placed: PlacedPart, sheetX: Double, sheetY: Double, stepMm: Double = 0.5): PlacedPart {
+    val localPt = sheetToLocal(placed, sheetX, sheetY)
     var bestIdx = -1
     var bestArea = Double.MAX_VALUE
     placed.part.contours.forEachIndexed { idx, c ->
-        if (!c.isEngraving && c.entities.isNotEmpty()) {
-            val pts = c.entities.flatMap { listOf(it.start, it.end) } +
-                c.entities.filterIsInstance<DxfEntity.Arc>().flatMap {
-                    listOf(Point2D(it.center.x - it.radius, it.center.y - it.radius), Point2D(it.center.x + it.radius, it.center.y + it.radius))
-                }
-            val minX = pts.minOf { it.x }; val maxX = pts.maxOf { it.x }
-            val minY = pts.minOf { it.y }; val maxY = pts.maxOf { it.y }
-            if (localX in minX..maxX && localY in minY..maxY) {
-                val area = (maxX - minX) * (maxY - minY)
+        if (!c.isEngraving) {
+            val poly = contourToPolygon(c)
+            if (isPointInPolygon(localPt.x, localPt.y, poly)) {
+                val area = (poly.maxOf { it.x } - poly.minOf { it.x }) * (poly.maxOf { it.y } - poly.minOf { it.y })
                 if (area < bestArea) {
                     bestArea = area
                     bestIdx = idx
@@ -137,32 +156,51 @@ fun toggleHatchAtPoint(placed: PlacedPart, sheetX: Double, sheetY: Double): Plac
             }
         }
     }
-
     if (bestIdx == -1) return placed
     val targetContour = placed.part.contours[bestIdx]
-    val hatch = buildHatchContourForClosedContour(targetContour) ?: return placed
-
+    val targetPoly = contourToPolygon(targetContour)
     val newContours = placed.part.contours.toMutableList()
-    // Если внутри этого контура уже есть штриховка — убираем её (переключатель), иначе добавляем
+
     val existingHatchIdx = newContours.indexOfFirst { c ->
-        c.isEngraving && c.entities.isNotEmpty() && run {
-            val firstPt = c.entities.first().start
-            val targetPts = targetContour.entities.flatMap { listOf(it.start, it.end) } +
-                targetContour.entities.filterIsInstance<DxfEntity.Arc>().flatMap {
-                    listOf(Point2D(it.center.x - it.radius, it.center.y - it.radius), Point2D(it.center.x + it.radius, it.center.y + it.radius))
-                }
-            firstPt.x in targetPts.minOf { it.x }..targetPts.maxOf { it.x } &&
-                firstPt.y in targetPts.minOf { it.y }..targetPts.maxOf { it.y }
+        c.isEngraving && c.entities.size > 1 && c.entities.first().let { first ->
+            isPointInPolygon((first.start.x + first.end.x) / 2.0, (first.start.y + first.end.y) / 2.0, targetPoly)
         }
     }
-
     if (existingHatchIdx != -1) {
         newContours.removeAt(existingHatchIdx)
     } else {
+        val hatch = buildHatchForTargetContour(placed.part, targetContour, stepMm) ?: return placed
         newContours.add(hatch)
     }
     return placed.copy(part = placed.part.copy(contours = newContours))
 }
+
+fun toggleContourEngravingAtPoint(placed: PlacedPart, sheetX: Double, sheetY: Double): PlacedPart {
+    val localPt = sheetToLocal(placed, sheetX, sheetY)
+    var bestIdx = -1
+    var bestDist = 15.0
+    placed.part.contours.forEachIndexed { idx, c ->
+        c.entities.forEach { ent ->
+            val d = when (ent) {
+                is DxfEntity.Line -> {
+                    val midX = (ent.start.x + ent.end.x) / 2.0; val midY = (ent.start.y + ent.end.y) / 2.0
+                    minOf(hypot(localPt.x - ent.start.x, localPt.y - ent.start.y), hypot(localPt.x - midX, localPt.y - midY))
+                }
+                is DxfEntity.Arc -> abs(hypot(localPt.x - ent.center.x, localPt.y - ent.center.y) - ent.radius)
+            }
+            if (d < bestDist) {
+                bestDist = d
+                bestIdx = idx
+            }
+        }
+    }
+    if (bestIdx == -1) return placed
+    val updated = placed.part.contours.toMutableList()
+    val cur = updated[bestIdx]
+    updated[bestIdx] = cur.copy(isEngraving = !cur.isEngraving)
+    return placed.copy(part = placed.part.copy(contours = updated))
+}
+
 @Composable
 fun SelectedPartControls(
     placedParts: List<PlacedPart>,
@@ -170,6 +208,7 @@ fun SelectedPartControls(
     onPlacedPartsChange: (List<PlacedPart>) -> Unit,
     onSelectedIndicesChange: (Set<Int>) -> Unit,
     onToggleMirror: (Int, Boolean) -> Unit,
+    onDuplicateSelected: () -> Unit,
     onOpenSnapDialog: () -> Unit,
     onRequestDeletePart: (Int) -> Unit
 ) {
@@ -219,7 +258,7 @@ fun SelectedPartControls(
                         },
                         label = { Text("Угол (°)") },
                         singleLine = true,
-                        modifier = Modifier.weight(1.1f)
+                        modifier = Modifier.weight(1f)
                     )
                     FilledTonalButton(
                         onClick = {
@@ -235,6 +274,10 @@ fun SelectedPartControls(
                         },
                         contentPadding = PaddingValues(horizontal = 8.dp)
                     ) { Text("+90°") }
+                    FilledTonalButton(
+                        onClick = onDuplicateSelected,
+                        contentPadding = PaddingValues(horizontal = 8.dp)
+                    ) { Text("Копия", maxLines = 1) }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     FilterChip(
@@ -272,14 +315,18 @@ fun SelectedPartControls(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Выделена группа: ${validSel.size} шт. (тяните пальцем по листу)", style = MaterialTheme.typography.labelMedium)
+                    Text("Выделено: ${validSel.size} шт. (тяните пальцем по листу)", style = MaterialTheme.typography.labelMedium)
                     TextButton(onClick = { onSelectedIndicesChange(emptySet()) }) { Text("Снять") }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     FilledTonalButton(
+                        onClick = onDuplicateSelected,
+                        modifier = Modifier.weight(1f)
+                    ) { Text("Дублировать ряд", maxLines = 1) }
+                    FilledTonalButton(
                         onClick = onOpenSnapDialog,
                         modifier = Modifier.weight(1f)
-                    ) { Text("Примагнитить на расстояние", maxLines = 1) }
+                    ) { Text("Магнит (мм)", maxLines = 1) }
                     Button(
                         onClick = {
                             val toRemove = validSel.toSet()
@@ -287,7 +334,7 @@ fun SelectedPartControls(
                             onSelectedIndicesChange(emptySet())
                         },
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                    ) { Text("Удалить группу", maxLines = 1) }
+                    ) { Text("Удалить", maxLines = 1) }
                 }
             }
         }
@@ -310,12 +357,17 @@ fun NestCanvasBox(
     onBoxSelectModeChange: (Boolean) -> Unit,
     hatchTapMode: Boolean,
     onHatchTapModeChange: (Boolean) -> Unit,
+    contourEngraveMode: Boolean,
+    onContourEngraveModeChange: (Boolean) -> Unit,
+    showLeadIns: Boolean,
+    onShowLeadInsChange: (Boolean) -> Unit,
     zoomScale: Float,
     onZoomScaleChange: (Float) -> Unit,
     panOffset: Offset,
     onPanOffsetChange: (Offset) -> Unit,
     onOpenFullScreen: () -> Unit,
     onOpenSnapDialog: () -> Unit,
+    onDuplicateSelected: () -> Unit,
     onRequestDeletePart: (Int) -> Unit
 ) {
     var lastTapTimeMs by remember { mutableLongStateOf(0L) }
@@ -334,7 +386,7 @@ fun NestCanvasBox(
         modifier = modifier
             .background(Color(0xFF181818))
             .clipToBounds()
-            .pointerInput(sW, sH, currentCfg, multiSelectTapMode, boxSelectMode, hatchTapMode) {
+            .pointerInput(sW, sH, currentCfg, multiSelectTapMode, boxSelectMode, hatchTapMode, contourEngraveMode) {
                 awaitEachGesture {
                     val firstDown = awaitFirstDown(requireUnconsumed = false)
                     val downPos = firstDown.position
@@ -353,7 +405,7 @@ fun NestCanvasBox(
                     }
 
                     var draggingIndices: Set<Int> = emptySet()
-                    if (!boxSelectMode && !hatchTapMode) {
+                    if (!boxSelectMode && !hatchTapMode && !contourEngraveMode) {
                         if (hitIdx != -1 && hitIdx in latestSelectedIndices) {
                             draggingIndices = latestSelectedIndices
                         } else if (hitIdx != -1) {
@@ -365,6 +417,7 @@ fun NestCanvasBox(
                         selectionBoxStart = Offset(startSheetX, startSheetY)
                         selectionBoxEnd = Offset(startSheetX, startSheetY)
                     }
+
                     do {
                         val event = awaitPointerEvent()
                         val activePointers = event.changes.count { it.pressed }
@@ -385,7 +438,8 @@ fun NestCanvasBox(
                             val delta = change.position - change.previousPosition
                             val distPx = hypot(change.position.x - downPos.x, change.position.y - downPos.y)
 
-                            if (!moved && !longPressTriggered && hitIdx != -1 && !boxSelectMode && !hatchTapMode &&
+                            if (!moved && !longPressTriggered && hitIdx != -1 &&
+                                !boxSelectMode && !hatchTapMode && !contourEngraveMode &&
                                 System.currentTimeMillis() - downTimeMs > 420L && distPx <= 10f
                             ) {
                                 longPressTriggered = true
@@ -470,6 +524,7 @@ fun NestCanvasBox(
                             }
                         }
                     } while (event.changes.any { it.pressed })
+
                     snapTargetMm = null
 
                     if (boxSelectMode && selectionBoxStart != null && selectionBoxEnd != null) {
@@ -493,7 +548,13 @@ fun NestCanvasBox(
                         val now = System.currentTimeMillis()
                         if (hitIdx != -1) {
                             if (hatchTapMode) {
-                                val updatedPart = toggleHatchAtPoint(latestPlacedParts[hitIdx], startSheetX.toDouble(), startSheetY.toDouble())
+                                val updatedPart = toggleHatchAtPoint(latestPlacedParts[hitIdx], startSheetX.toDouble(), startSheetY.toDouble(), stepMm = 0.5)
+                                val targetName = updatedPart.part.name
+                                onPlacedPartsChange(latestPlacedParts.map { p ->
+                                    if (!p.isGridCut && p.part.name == targetName) p.copy(part = updatedPart.part) else p
+                                })
+                            } else if (contourEngraveMode) {
+                                val updatedPart = toggleContourEngravingAtPoint(latestPlacedParts[hitIdx], startSheetX.toDouble(), startSheetY.toDouble())
                                 val targetName = updatedPart.part.name
                                 onPlacedPartsChange(latestPlacedParts.map { p ->
                                     if (!p.isGridCut && p.part.name == targetName) p.copy(part = updatedPart.part) else p
@@ -506,7 +567,7 @@ fun NestCanvasBox(
                                 onSelectedIndicesChange(setOf(hitIdx))
                             }
                         } else {
-                            if (!multiSelectTapMode && !hatchTapMode) onSelectedIndicesChange(emptySet())
+                            if (!multiSelectTapMode && !hatchTapMode && !contourEngraveMode) onSelectedIndicesChange(emptySet())
                             if (now - lastTapTimeMs < 300L) {
                                 onZoomScaleChange(1f)
                                 onPanOffsetChange(Offset.Zero)
@@ -599,6 +660,30 @@ fun NestCanvasBox(
                             }
                         }
                     }
+
+                    if (showLeadIns && !placed.isGridCut && !contour.isEngraving && contour.entities.isNotEmpty()) {
+                        val first = contour.entities.first()
+                        val startPt = first.start
+                        val leadLen = if (contour.isHole) currentCfg.holeLeadInLength else currentCfg.outerLeadInLength
+                        val piercePt = if (first is DxfEntity.Arc && first.isFullCircle) {
+                            val pr = if (contour.isHole) (first.radius - leadLen).coerceAtLeast(0.4) else (first.radius + leadLen)
+                            Point2D(first.center.x + pr, first.center.y)
+                        } else {
+                            var area2 = 0.0
+                            contour.entities.forEach { e -> area2 += (e.start.x * e.end.y - e.end.x * e.start.y) }
+                            val isCcw = area2 >= 0.0
+                            val dx = first.end.x - first.start.x; val dy = first.end.y - first.start.y
+                            val len = hypot(dx, dy).takeIf { it > 1e-4 } ?: 1.0
+                            val outX = (dy / len) * (if (isCcw) 1.0 else -1.0)
+                            val outY = (-dx / len) * (if (isCcw) 1.0 else -1.0)
+                            val sign = if (contour.isHole) -1.0 else 1.0
+                            Point2D(startPt.x + outX * leadLen * sign, startPt.y + outY * leadLen * sign)
+                        }
+                        val pStartPx = transform(piercePt.x, piercePt.y)
+                        val pEndPx = transform(startPt.x, startPt.y)
+                        drawLine(Color(0xFF00E5FF), pStartPx, pEndPx, strokeWidth = (2.2f / zoomScale).coerceAtLeast(1f))
+                        drawCircle(Color(0xFFFF1744), radius = (3.5f / zoomScale).coerceAtLeast(1.5f), center = pStartPx)
+                    }
                 }
 
                 if (isSelected) {
@@ -613,12 +698,9 @@ fun NestCanvasBox(
             }
 
             if (selectionBoxStart != null && selectionBoxEnd != null) {
-                val s1 = selectionBoxStart!!
-                val s2 = selectionBoxEnd!!
-                val bx = minOf(s1.x, s2.x) * scale
-                val by = minOf(s1.y, s2.y) * scale
-                val bw = abs(s2.x - s1.x) * scale
-                val bh = abs(s2.y - s1.y) * scale
+                val s1 = selectionBoxStart!!; val s2 = selectionBoxEnd!!
+                val bx = minOf(s1.x, s2.x) * scale; val by = minOf(s1.y, s2.y) * scale
+                val bw = abs(s2.x - s1.x) * scale; val bh = abs(s2.y - s1.y) * scale
                 drawRect(Color(0x3300E5FF), topLeft = Offset(bx, by), size = Size(bw, bh))
                 drawRect(Color(0xFF00E5FF), topLeft = Offset(bx, by), size = Size(bw, bh), style = Stroke(width = 2f / zoomScale))
             }
@@ -632,52 +714,86 @@ fun NestCanvasBox(
                 drawLine(Color(0xFF00E5FF), Offset(spx.x, spx.y - rSnap * 1.6f), Offset(spx.x, spx.y + rSnap * 1.6f), sw)
             }
         }
-        Row(
+
+        Column(
             modifier = Modifier.align(Alignment.TopEnd).padding(6.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+            horizontalAlignment = Alignment.End,
+            verticalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            SmallFloatingActionButton(
-                onClick = {
-                    val next = !hatchTapMode
-                    onHatchTapModeChange(next)
-                    if (next) { onBoxSelectModeChange(false); onMultiSelectTapModeChange(false) }
-                },
-                containerColor = if (hatchTapMode) Color(0xFFFFD600) else MaterialTheme.colorScheme.secondaryContainer
-            ) {
-                Text(
-                    text = "Штрих",
-                    color = if (hatchTapMode) Color.Black else MaterialTheme.colorScheme.onSecondaryContainer,
-                    style = MaterialTheme.typography.labelSmall,
-                    modifier = Modifier.padding(horizontal = 6.dp)
-                )
-            }
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                SmallFloatingActionButton(
+                    onClick = { onShowLeadInsChange(!showLeadIns) },
+                    containerColor = if (showLeadIns) Color(0xFF00E5FF) else MaterialTheme.colorScheme.secondaryContainer
+                ) {
+                    Text(
+                        text = "Врезки",
+                        color = if (showLeadIns) Color.Black else MaterialTheme.colorScheme.onSecondaryContainer,
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.padding(horizontal = 6.dp)
+                    )
+                }
 
-            SmallFloatingActionButton(
-                onClick = {
-                    val next = !boxSelectMode
-                    onBoxSelectModeChange(next)
-                    if (next) { onMultiSelectTapModeChange(false); onHatchTapModeChange(false) }
-                },
-                containerColor = if (boxSelectMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondaryContainer
-            ) { Text("Рамка", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 6.dp)) }
+                SmallFloatingActionButton(
+                    onClick = {
+                        val next = !hatchTapMode
+                        onHatchTapModeChange(next)
+                        if (next) { onBoxSelectModeChange(false); onMultiSelectTapModeChange(false); onContourEngraveModeChange(false) }
+                    },
+                    containerColor = if (hatchTapMode) Color(0xFFFFD600) else MaterialTheme.colorScheme.secondaryContainer
+                ) {
+                    Text(
+                        text = "Штрих",
+                        color = if (hatchTapMode) Color.Black else MaterialTheme.colorScheme.onSecondaryContainer,
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.padding(horizontal = 6.dp)
+                    )
+                }
 
-            SmallFloatingActionButton(
-                onClick = {
-                    val next = !multiSelectTapMode
-                    onMultiSelectTapModeChange(next)
-                    if (next) { onBoxSelectModeChange(false); onHatchTapModeChange(false) }
-                },
-                containerColor = if (multiSelectTapMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondaryContainer
-            ) { Text("Мульти", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 6.dp)) }
-
-            if (zoomScale > 1.05f) {
-                SmallFloatingActionButton(onClick = { onZoomScaleChange(1f); onPanOffsetChange(Offset.Zero) }) {
-                    Text("${(zoomScale * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 6.dp))
+                SmallFloatingActionButton(
+                    onClick = {
+                        val next = !contourEngraveMode
+                        onContourEngraveModeChange(next)
+                        if (next) { onBoxSelectModeChange(false); onMultiSelectTapModeChange(false); onHatchTapModeChange(false) }
+                    },
+                    containerColor = if (contourEngraveMode) Color(0xFFFFD600) else MaterialTheme.colorScheme.secondaryContainer
+                ) {
+                    Text(
+                        text = "Грав",
+                        color = if (contourEngraveMode) Color.Black else MaterialTheme.colorScheme.onSecondaryContainer,
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.padding(horizontal = 6.dp)
+                    )
                 }
             }
-            if (showExpandButton) {
-                SmallFloatingActionButton(onClick = { onZoomScaleChange(1f); onPanOffsetChange(Offset.Zero); onOpenFullScreen() }) {
-                    Text("Экран", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 6.dp))
+
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                SmallFloatingActionButton(
+                    onClick = {
+                        val next = !boxSelectMode
+                        onBoxSelectModeChange(next)
+                        if (next) { onMultiSelectTapModeChange(false); onHatchTapModeChange(false); onContourEngraveModeChange(false) }
+                    },
+                    containerColor = if (boxSelectMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondaryContainer
+                ) { Text("Рамка", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 6.dp)) }
+
+                SmallFloatingActionButton(
+                    onClick = {
+                        val next = !multiSelectTapMode
+                        onMultiSelectTapModeChange(next)
+                        if (next) { onBoxSelectModeChange(false); onHatchTapModeChange(false); onContourEngraveModeChange(false) }
+                    },
+                    containerColor = if (multiSelectTapMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondaryContainer
+                ) { Text("Мульти", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 6.dp)) }
+
+                if (zoomScale > 1.05f) {
+                    SmallFloatingActionButton(onClick = { onZoomScaleChange(1f); onPanOffsetChange(Offset.Zero) }) {
+                        Text("${(zoomScale * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 6.dp))
+                    }
+                }
+                if (showExpandButton) {
+                    SmallFloatingActionButton(onClick = { onZoomScaleChange(1f); onPanOffsetChange(Offset.Zero); onOpenFullScreen() }) {
+                        Text("Экран", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 6.dp))
+                    }
                 }
             }
         }
@@ -687,18 +803,33 @@ fun NestCanvasBox(
             onDismissRequest = { longPressMenuPartIndex = -1 }
         ) {
             DropdownMenuItem(
-                text = { Text("Перетащить (выделить)") },
+                text = { Text("Дублировать (копия рядом)") },
                 onClick = {
                     onSelectedIndicesChange(setOf(longPressMenuPartIndex))
+                    longPressMenuPartIndex = -1
+                    onDuplicateSelected()
+                }
+            )
+            DropdownMenuItem(
+                text = { Text("Заштриховать контур (шаг 0.5 мм)") },
+                onClick = {
+                    val idx = longPressMenuPartIndex
+                    if (idx in placedParts.indices) {
+                        val updatedPart = toggleHatchAtPoint(placedParts[idx], longPressSheetPt.x.toDouble(), longPressSheetPt.y.toDouble(), stepMm = 0.5)
+                        val targetName = updatedPart.part.name
+                        onPlacedPartsChange(placedParts.map { p ->
+                            if (!p.isGridCut && p.part.name == targetName) p.copy(part = updatedPart.part) else p
+                        })
+                    }
                     longPressMenuPartIndex = -1
                 }
             )
             DropdownMenuItem(
-                text = { Text("Заштриховать контур (маркировка)") },
+                text = { Text("Контур в гравировку / резку") },
                 onClick = {
                     val idx = longPressMenuPartIndex
                     if (idx in placedParts.indices) {
-                        val updatedPart = toggleHatchAtPoint(placedParts[idx], longPressSheetPt.x.toDouble(), longPressSheetPt.y.toDouble())
+                        val updatedPart = toggleContourEngravingAtPoint(placedParts[idx], longPressSheetPt.x.toDouble(), longPressSheetPt.y.toDouble())
                         val targetName = updatedPart.part.name
                         onPlacedPartsChange(placedParts.map { p ->
                             if (!p.isGridCut && p.part.name == targetName) p.copy(part = updatedPart.part) else p
@@ -736,3 +867,6 @@ fun NestCanvasBox(
         }
     }
 }
+
+
+
