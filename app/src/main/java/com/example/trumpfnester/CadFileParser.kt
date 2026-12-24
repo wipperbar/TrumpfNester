@@ -1,6 +1,7 @@
 package com.example.trumpfnester
 
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.InputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -19,7 +20,8 @@ object CadFileParser {
 
         val isZipCdr = bytes.size >= 4 &&
             bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte() &&
-            (ext == "cdr" || headText.contains("riffData.cdr", ignoreCase = true) || headText.contains("coreldraw", ignoreCase = true))
+            (ext == "cdr" || headText.contains("riffData.cdr", ignoreCase = true) ||
+                headText.contains("coreldraw", ignoreCase = true) || headText.contains("corel.zcf", ignoreCase = true))
 
         val isRiffCdr = bytes.size >= 12 &&
             headText.startsWith("RIFF") && headText.substring(8, 12).uppercase().startsWith("CDR")
@@ -34,7 +36,7 @@ object CadFileParser {
         return when {
             isSvg -> parseSvg(bytes.toString(StandardCharsets.UTF_8), fileName, quantity)
             isZipCdr || isRiffCdr || ext == "cdr" -> parseCdr(bytes, fileName, quantity)
-            isDwg -> parseDwgBinary(bytes, fileName, quantity)
+            isDwg -> parseDwgWithLz77(bytes, fileName, quantity)
             else -> DxfParser.parseAll(ByteArrayInputStream(bytes), fileName, quantity)
         }
     }
@@ -102,6 +104,7 @@ object CadFileParser {
             else -> num / 3.7795275591
         }
     }
+
     // === БЛОК 2: ПАРСЕР SVG С ПЕРЕСЧЁТОМ В МИЛЛИМЕТРЫ И ВЛОЖЕННЫМИ ГРУППАМИ <g> ===
     private fun parseSvg(svgText: String, fileName: String, quantity: Int): List<DxfPart> {
         val cutEntities = mutableListOf<DxfEntity>()
@@ -265,6 +268,7 @@ object CadFileParser {
 
         return DxfParser.buildPartsFromEntities(cutEntities, engraveEntities, fileName, quantity)
     }
+
     // === БЛОК 3: РАЗБОР SVG PATH (M, L, H, V, C, S, Q, T, A, Z) ===
     private fun parseSvgPathData(d: String, mat: Matrix2D, out: MutableList<DxfEntity>) {
         val tokens = Regex("""[MmLlHhVvZzCcSsQqTtAa]|[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?""")
@@ -503,7 +507,7 @@ object CadFileParser {
             riffPayload = rawBytes
         }
 
-        val riff = riffPayload ?: rawBytes
+        val riff = riffPayload ?: return emptyList()
         extractCdrRiffCurves(riff, cutEntities)
         if (cutEntities.isNotEmpty()) {
             return DxfParser.buildPartsFromEntities(cutEntities, emptyList(), fileName, quantity)
@@ -554,7 +558,103 @@ object CadFileParser {
         }
     }
 
-    // === БЛОК 5: ПОБИТОВЫЙ РИДЕР AUTOCAD .DWG (AC1015 - AC1032) ===
+    // === БЛОК 5: LZ77-ДЕКОМПРЕССОР СТРАНИЦ AUTOCAD .DWG (AC1018 - AC1032) ===
+    private fun decompressDwgLz77Page(src: ByteArray, offset: Int, compressedSize: Int): ByteArray {
+        val end = minOf(src.size, offset + compressedSize)
+        val out = ByteArrayOutputStream(compressedSize * 3)
+        var i = offset
+
+        fun readLongLiteralLen(): Int {
+            var total = 0
+            while (i < end && src[i].toInt() == 0) {
+                total += 255
+                i++
+            }
+            if (i < end) {
+                total += (src[i].toInt() and 0xFF)
+                i++
+            }
+            return total
+        }
+
+        var litLen = 0
+        if (i < end) {
+            val first = src[i].toInt() and 0xFF
+            i++
+            if ((first and 0xF0) == 0x00) {
+                litLen = (first and 0x0F) + 3
+                if (litLen == 3) litLen += readLongLiteralLen()
+            } else {
+                i--
+            }
+        }
+
+        while (i < end && out.size() < 4_000_000) {
+            if (litLen > 0) {
+                val copy = minOf(litLen, end - i)
+                out.write(src, i, copy)
+                i += copy
+                litLen = 0
+                if (i >= end) break
+            }
+
+            val opcode = src[i].toInt() and 0xFF
+            i++
+            if (opcode == 0x11) break // Конец сжатого потока DWG LZ77
+
+            var matchLen = 0
+            var matchOffset = 0
+
+            when {
+                opcode >= 0x40 -> {
+                    matchLen = ((opcode shr 4) - 1).coerceAtLeast(3)
+                    val lo = if (i < end) (src[i++].toInt() and 0xFF) else 0
+                    matchOffset = ((opcode and 0x0C) shl 6) or lo
+                    litLen = opcode and 0x03
+                }
+                opcode in 0x20..0x3F -> {
+                    matchLen = (opcode and 0x1F) + 2
+                    if (matchLen == 2) matchLen += readLongLiteralLen()
+                    val b0 = if (i < end) (src[i++].toInt() and 0xFF) else 0
+                    val b1 = if (i < end) (src[i++].toInt() and 0xFF) else 0
+                    matchOffset = (b1 shl 6) or (b0 shr 2)
+                    litLen = b0 and 0x03
+                }
+                opcode in 0x10..0x1F -> {
+                    matchLen = (opcode and 0x07) + 2
+                    if (matchLen == 2) matchLen += readLongLiteralLen()
+                    val b0 = if (i < end) (src[i++].toInt() and 0xFF) else 0
+                    val b1 = if (i < end) (src[i++].toInt() and 0xFF) else 0
+                    matchOffset = ((opcode and 0x08) shl 11) or (b1 shl 6) or (b0 shr 2)
+                    litLen = b0 and 0x03
+                }
+                else -> {
+                    litLen = (opcode and 0x0F) + 3
+                    if (litLen == 3) litLen += readLongLiteralLen()
+                    continue
+                }
+            }
+
+            if (litLen == 0 && i < end && (src[i].toInt() and 0xF0) == 0x00) {
+                val nextOp = src[i].toInt() and 0xFF
+                i++
+                litLen = (nextOp and 0x0F) + 3
+                if (litLen == 3) litLen += readLongLiteralLen()
+            }
+
+            val curBuf = out.toByteArray()
+            val srcPos = curBuf.size - matchOffset - 1
+            if (srcPos >= 0 && matchOffset >= 0 && matchLen in 1..65535) {
+                for (k in 0 until matchLen) {
+                    val idx = srcPos + k
+                    if (idx in curBuf.indices) out.write(curBuf[idx].toInt()) else break
+                }
+            }
+        }
+        return out.toByteArray()
+    }
+
+    // === БЛОК 6: ПОБИТОВЫЙ ДЕКОДЕР .DWG СО СТРОГОЙ ФИЛЬТРАЦИЕЙ ЛОЖНЫХ ПРИМИТИВОВ ===
     private class DwgBitReader(private val data: ByteArray, startByte: Int) {
         var bitPos: Int = startByte * 8
         val maxBits: Int = data.size * 8
@@ -614,48 +714,32 @@ object CadFileParser {
         }
     }
 
-    // === БЛОК 6: ИЗВЛЕЧЕНИЕ ГЕОМЕТРИЧЕСКИХ КОНТУРОВ ИЗ ПОТОКА .DWG ===
-    private fun parseDwgBinary(rawBytes: ByteArray, fileName: String, quantity: Int): List<DxfPart> {
-        val text = rawBytes.toString(StandardCharsets.ISO_8859_1)
-        val entPos = text.indexOf("ENTITIES")
-        if (entPos != -1) {
-            val sub = text.substring(maxOf(0, entPos - 20))
-            val parsed = DxfParser.parseAll(sub.byteInputStream(StandardCharsets.ISO_8859_1), fileName, quantity)
-            if (parsed.isNotEmpty()) return parsed
-        }
-
-        val cutEntities = mutableListOf<DxfEntity>()
-        if (rawBytes.size < 128) return emptyList()
-
-        val n = rawBytes.size
-        var byteIdx = 64
-        while (byteIdx + 40 < n) {
+    private fun scanUncompressedDwgStream(stream: ByteArray, out: MutableList<DxfEntity>) {
+        if (stream.size < 64) return
+        val n = stream.size
+        var byteIdx = 0
+        while (byteIdx + 48 < n) {
             for (bitOff in 0 until 8) {
-                val br = DwgBitReader(rawBytes, byteIdx)
+                val br = DwgBitReader(stream, byteIdx)
                 br.bitPos += bitOff
                 val typeCode = br.readBitShort()
                 when (typeCode) {
-                    18 -> {
-                        val cx = br.readBitDouble(); val cy = br.readBitDouble(); val cz = br.readBitDouble()
-                        val r = br.readBitDouble()
-                        if (cx.isFinite() && cy.isFinite() && cz == 0.0 && r in 0.2..2000.0 && abs(cx) < 10000.0 && abs(cy) < 10000.0) {
-                            val p = Point2D(cx + r, cy)
-                            cutEntities.add(DxfEntity.Arc(Point2D(cx, cy), r, 0.0, 360.0, true, p, p))
-                        }
-                    }
+                    // DWG LINE (19): строго проверяем, что Z1 == 0.0 и Z2 == 0.0 и координаты лежат в инженерном диапазоне
                     19 -> {
                         val x1 = br.readBitDouble(); val y1 = br.readBitDouble(); val z1 = br.readBitDouble()
                         val x2 = br.readBitDouble(); val y2 = br.readBitDouble(); val z2 = br.readBitDouble()
                         if (x1.isFinite() && y1.isFinite() && x2.isFinite() && y2.isFinite() &&
-                            abs(z1) < 1e-4 && abs(z2) < 1e-4 &&
-                            abs(x1) < 10000.0 && abs(y1) < 10000.0 && abs(x2) < 10000.0 && abs(y2) < 10000.0
+                            z1 == 0.0 && z2 == 0.0 &&
+                            abs(x1) in 0.0..5000.0 && abs(y1) in 0.0..5000.0 &&
+                            abs(x2) in 0.0..5000.0 && abs(y2) in 0.0..5000.0
                         ) {
                             val len = hypot(x2 - x1, y2 - y1)
-                            if (len in 0.1..5000.0) {
-                                cutEntities.add(DxfEntity.Line(Point2D(x1, y1), Point2D(x2, y2)))
+                            if (len in 0.5..4000.0) {
+                                out.add(DxfEntity.Line(Point2D(x1, y1), Point2D(x2, y2)))
                             }
                         }
                     }
+                    // DWG LWPOLYLINE (77): флаг (BS) + число вершин (BL) + пары вершин (2RD)
                     77 -> {
                         val flag = br.readBitShort()
                         if (flag in 0..512) {
@@ -663,12 +747,12 @@ object CadFileParser {
                             if ((flag and 8) != 0) br.readBitDouble()
                             if ((flag and 2) != 0) { br.readBitDouble(); br.readBitDouble(); br.readBitDouble() }
                             val numPts = br.readBitLong()
-                            if (numPts in 3..500) {
+                            if (numPts in 3..400) {
                                 val pts = mutableListOf<Point2D>()
                                 var ok = true
                                 for (k in 0 until numPts) {
                                     val px = br.readRawDouble(); val py = br.readRawDouble()
-                                    if (!px.isFinite() || !py.isFinite() || abs(px) > 10000.0 || abs(py) > 10000.0) {
+                                    if (!px.isFinite() || !py.isFinite() || abs(px) > 5000.0 || abs(py) > 5000.0) {
                                         ok = false; break
                                     }
                                     pts.add(Point2D(px, py))
@@ -676,14 +760,14 @@ object CadFileParser {
                                 if (ok && pts.size >= 3) {
                                     val spanX = pts.maxOf { it.x } - pts.minOf { it.x }
                                     val spanY = pts.maxOf { it.y } - pts.minOf { it.y }
-                                    if (spanX in 0.5..5000.0 || spanY in 0.5..5000.0) {
+                                    if (spanX in 1.0..4000.0 || spanY in 1.0..4000.0) {
                                         for (k in 0 until pts.size - 1) {
                                             if (hypot(pts[k + 1].x - pts[k].x, pts[k + 1].y - pts[k].y) > 0.02) {
-                                                cutEntities.add(DxfEntity.Line(pts[k], pts[k + 1]))
+                                                out.add(DxfEntity.Line(pts[k], pts[k + 1]))
                                             }
                                         }
                                         if ((flag and 512) != 0 || hypot(pts.first().x - pts.last().x, pts.first().y - pts.last().y) < 1.5) {
-                                            cutEntities.add(DxfEntity.Line(pts.last(), pts.first()))
+                                            out.add(DxfEntity.Line(pts.last(), pts.first()))
                                         }
                                     }
                                 }
@@ -694,9 +778,44 @@ object CadFileParser {
             }
             byteIdx++
         }
+    }
 
-        if (cutEntities.isEmpty()) return emptyList()
-        return DxfParser.buildPartsFromEntities(cutEntities, emptyList(), fileName, quantity)
+    private fun parseDwgWithLz77(rawBytes: ByteArray, fileName: String, quantity: Int): List<DxfPart> {
+        val text = rawBytes.toString(StandardCharsets.ISO_8859_1)
+        val entPos = text.indexOf("ENTITIES")
+        if (entPos != -1) {
+            val sub = text.substring(maxOf(0, entPos - 20))
+            val parsed = DxfParser.parseAll(sub.byteInputStream(StandardCharsets.ISO_8859_1), fileName, quantity)
+            if (parsed.isNotEmpty()) return parsed
+        }
+
+        if (rawBytes.size < 256) return emptyList()
+        val cutEntities = mutableListOf<DxfEntity>()
+
+        // Проходим по страницам данных DWG (шаг 0x100 / 0x200) и распаковываем LZ77-потоки
+        var pageOffset = 0x100
+        while (pageOffset + 64 < rawBytes.size) {
+            val firstByte = rawBytes[pageOffset].toInt() and 0xFF
+            if ((firstByte and 0xF0) == 0x00 || firstByte in 0x10..0x3F) {
+                val blockLen = minOf(65536, rawBytes.size - pageOffset)
+                val unpacked = decompressDwgLz77Page(rawBytes, pageOffset, blockLen)
+                if (unpacked.size > 128) {
+                    scanUncompressedDwgStream(unpacked, cutEntities)
+                }
+            }
+            pageOffset += 0x100
+        }
+
+        // Также сканируем несжатые области R2000 (AC1015)
+        val headVer = String(rawBytes, 0, minOf(6, rawBytes.size), StandardCharsets.ISO_8859_1)
+        if (headVer == "AC1015") {
+            scanUncompressedDwgStream(rawBytes, cutEntities)
+        }
+
+        // Оставляем только реальные связанные замкнутые контуры (отсекаем одиночные случайные совпадения)
+        if (cutEntities.size < 3) return emptyList()
+        val parts = DxfParser.buildPartsFromEntities(cutEntities, emptyList(), fileName, quantity)
+        return parts.filter { it.contours.any { c -> !c.isHole && c.entities.size >= 3 } }
     }
 }
 
