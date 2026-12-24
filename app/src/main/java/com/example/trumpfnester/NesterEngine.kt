@@ -384,7 +384,7 @@ object NesterEngine {
             }
         }
 
-        // === БЛОК 4: ЭТАП 2 (ДОБОР ОСТАТКА В КАРМАНЫ И ПОД ЛЮБЫМ УГЛОМ) И ПОИСК СВОБОДНОГО МЕСТА ===
+        // === БЛОК 4: ЭТАП 2 (ДОБОР ОСТАТКА В КАРМАНЫ И ПОД ЛЮБЫМ УГЛОМ), УМНАЯ КОПИЯ И БЕЗОПАСНЫЙ МАГНИТ ===
         var unplacedCount = 0
         if (leftoverParts.isNotEmpty()) {
             val extraAngles = if (config.autoRotateForEconomy) {
@@ -520,6 +520,82 @@ object NesterEngine {
         }
         return bestShift
     }
+
+    // Точное пошаговое примагничивание по реальным контурам деталей с гарантированным зазором targetGapMm
+    fun computeSafeSnapShift(
+        movingParts: List<PlacedPart>,
+        allParts: List<PlacedPart>,
+        movingIndices: Set<Int>,
+        config: SheetConfig,
+        direction: String,
+        targetGapMm: Double
+    ): Pair<Double, Double> {
+        if (movingParts.isEmpty()) return 0.0 to 0.0
+        val gap = maxOf(targetGapMm, 0.5)
+        val margin = config.edgeMargin
+        val maxW = config.sheetWidth - margin
+        val maxH = config.sheetHeight - margin
+
+        val mBounds = movingParts.map { getPartBoundsMm(it) }
+        val gMinX = mBounds.minOf { it[0] }; val gMinY = mBounds.minOf { it[1] }
+        val gMaxX = mBounds.maxOf { it[2] }; val gMaxY = mBounds.maxOf { it[3] }
+
+        val staticParts = allParts.filterIndexed { idx, p -> idx !in movingIndices && !p.isGridCut }
+        val staticData = staticParts.map { getPartBoundsMm(it) to extractWorldOuterSegs(it) }
+        val baseMovingSegs = movingParts.flatMap { extractWorldOuterSegs(it) }
+
+        fun isValidShift(dx: Double, dy: Double): Boolean {
+            val nx1 = gMinX + dx; val ny1 = gMinY + dy
+            val nx2 = gMaxX + dx; val ny2 = gMaxY + dy
+            if (nx1 < margin - 0.01 || nx2 > maxW + 0.01 || ny1 < margin - 0.01 || ny2 > maxH + 0.01) return false
+            val candRect = RectMm(nx1, ny1, nx2, ny2)
+            val shiftedSegs = baseMovingSegs.map { SegMm(it.x1 + dx, it.y1 + dy, it.x2 + dx, it.y2 + dy) }
+            for ((sb, sSegs) in staticData) {
+                val otherRect = RectMm(sb[0], sb[1], sb[2], sb[3])
+                if (candRect.intersects(otherRect, gap - 0.01)) {
+                    for (s1 in shiftedSegs) {
+                        for (s2 in sSegs) {
+                            if (segToSegDist(s1, s2) < gap - 0.02) return false
+                        }
+                    }
+                    val midX = (nx1 + nx2) * 0.5; val midY = (ny1 + ny2) * 0.5
+                    if (isPointInSegPoly(midX, midY, sSegs)) return false
+                    for (s1 in shiftedSegs) {
+                        if (isPointInSegPoly(s1.x1, s1.y1, sSegs)) return false
+                    }
+                    val oMidX = (sb[0] + sb[2]) * 0.5; val oMidY = (sb[1] + sb[3]) * 0.5
+                    if (isPointInSegPoly(oMidX, oMidY, shiftedSegs)) return false
+                    for (s2 in sSegs) {
+                        if (isPointInSegPoly(s2.x1, s2.y1, shiftedSegs)) return false
+                    }
+                }
+            }
+            return true
+        }
+
+        val (ux, uy, maxTravel) = when (direction) {
+            "LEFT" -> Triple(-1.0, 0.0, (gMinX - margin).coerceAtLeast(0.0))
+            "RIGHT" -> Triple(1.0, 0.0, (maxW - gMaxX).coerceAtLeast(0.0))
+            "UP" -> Triple(0.0, -1.0, (gMinY - margin).coerceAtLeast(0.0))
+            "DOWN" -> Triple(0.0, 1.0, (maxH - gMaxY).coerceAtLeast(0.0))
+            else -> return 0.0 to 0.0
+        }
+
+        var bestDist = 0.0
+        var curDist = 0.5
+        while (curDist <= maxTravel + 0.01) {
+            val d = curDist.coerceAtMost(maxTravel)
+            if (isValidShift(ux * d, uy * d)) {
+                bestDist = d
+            } else {
+                break
+            }
+            if (d >= maxTravel) break
+            curDist += 0.5
+        }
+        return (ux * bestDist) to (uy * bestDist)
+    }
+
 
 
     // === БЛОК 5: ГЕНЕРАЦИЯ ВЕРТИКАЛЬНЫХ И ГОРИЗОНТАЛЬНЫХ РЕЗОВ РЕШЁТКИ ===
