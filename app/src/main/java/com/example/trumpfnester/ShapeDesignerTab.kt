@@ -3,12 +3,12 @@ package com.example.trumpfnester
 import android.widget.Toast
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -20,36 +20,42 @@ import java.util.Locale
 
 @Composable
 fun PartPreviewThumb(part: DxfPart, modifier: Modifier = Modifier) {
-    Canvas(modifier = modifier.background(Color(0xFF1E1E1E)).padding(4.dp)) {
+    Canvas(modifier = modifier.background(Color(0xFF1E1E1E))) {
         val pw = part.width.toFloat().takeIf { it > 0f } ?: 1f
         val ph = part.height.toFloat().takeIf { it > 0f } ?: 1f
-        val sc = minOf(size.width / pw, size.height / ph)
+        val pad = 4f
+        val availW = (size.width - pad * 2).coerceAtLeast(1f)
+        val availH = (size.height - pad * 2).coerceAtLeast(1f)
+        val sc = minOf(availW / pw, availH / ph)
         val offX = (size.width - pw * sc) / 2f
         val offY = (size.height - ph * sc) / 2f
 
         part.contours.forEach { contour ->
-            val cColor = if (contour.isEngraving) Color.Yellow else Color(0xFF00E676)
-            contour.entities.forEach { entity ->
-                when (entity) {
+            val col = if (contour.isEngraving) Color.Yellow else Color(0xFF00E676)
+            contour.entities.forEach { e ->
+                when (e) {
                     is DxfEntity.Line -> drawLine(
-                        color = cColor,
-                        start = Offset(offX + entity.start.x.toFloat() * sc, offY + entity.start.y.toFloat() * sc),
-                        end = Offset(offX + entity.end.x.toFloat() * sc, offY + entity.end.y.toFloat() * sc),
-                        strokeWidth = 2f
+                        color = col,
+                        start = Offset(offX + e.start.x.toFloat() * sc, offY + e.start.y.toFloat() * sc),
+                        end = Offset(offX + e.end.x.toFloat() * sc, offY + e.end.y.toFloat() * sc),
+                        strokeWidth = 1.5f
                     )
                     is DxfEntity.Arc -> {
-                        if (entity.isFullCircle) {
+                        if (e.isFullCircle) {
                             drawCircle(
-                                color = cColor,
-                                radius = entity.radius.toFloat() * sc,
-                                center = Offset(offX + entity.center.x.toFloat() * sc, offY + entity.center.y.toFloat() * sc),
-                                style = Stroke(width = 2f)
+                                color = col,
+                                radius = e.radius.toFloat() * sc,
+                                center = Offset(offX + e.center.x.toFloat() * sc, offY + e.center.y.toFloat() * sc),
+                                style = Stroke(width = 1.5f)
                             )
                         } else {
-                            val sweep = ((entity.endAngleDeg - entity.startAngleDeg + 360.0) % 360.0).toFloat()
-                            val tl = Offset(offX + (entity.center.x - entity.radius).toFloat() * sc, offY + (entity.center.y - entity.radius).toFloat() * sc)
-                            val d = entity.radius.toFloat() * 2f * sc
-                            drawArc(cColor, entity.startAngleDeg.toFloat(), sweep, false, tl, Size(d, d), style = Stroke(width = 2f))
+                            val sweep = ((e.endAngleDeg - e.startAngleDeg + 360.0) % 360.0).toFloat()
+                            val tl = Offset(
+                                offX + (e.center.x - e.radius).toFloat() * sc,
+                                offY + (e.center.y - e.radius).toFloat() * sc
+                            )
+                            val d = (e.radius * 2.0).toFloat() * sc
+                            drawArc(col, e.startAngleDeg.toFloat(), sweep, false, tl, Size(d, d), style = Stroke(width = 1.5f))
                         }
                     }
                 }
@@ -68,37 +74,77 @@ fun ShapeDesignerTab(
     var shapeType by remember { mutableStateOf(ParametricShapeType.RECTANGLE) }
     var dimA by remember { mutableStateOf("200") }
     var dimB by remember { mutableStateOf("100") }
-    var holeD by remember { mutableStateOf("0") }
-    var cornerD by remember { mutableStateOf("0") }
-    var cornerOff by remember { mutableStateOf("15") }
-    var boltCnt by remember { mutableStateOf("4") }
-    var pcdD by remember { mutableStateOf("150") }
+    var holeMainD by remember { mutableStateOf("0") }
+    var cornerHoleD by remember { mutableStateOf("0") }
+    var cornerOffset by remember { mutableStateOf("15") }
+    var boltCount by remember { mutableStateOf("4") }
+    var boltPcd by remember { mutableStateOf("150") }
     var polySides by remember { mutableStateOf("6") }
 
-    fun num(s: String, def: Double): Double = s.replace(',', '.').trim().toDoubleOrNull() ?: def
+    var cornerTreatment by remember { mutableStateOf(CornerTreatment.NONE) }
+    var cornerValueStr by remember { mutableStateOf("5") }
 
-    fun buildCurrentShape(): DxfPart {
-        val a = num(dimA, 100.0).coerceAtLeast(1.0)
-        val b = num(dimB, 100.0).coerceAtLeast(1.0)
-        val hd = num(holeD, 0.0).coerceAtLeast(0.0)
-        return when (shapeType) {
-            ParametricShapeType.RECTANGLE -> ShapeGenerator.createRectangle(a, b, num(cornerD, 0.0), num(cornerOff, 15.0), hd, 1)
-            ParametricShapeType.FLANGE -> ShapeGenerator.createFlange(a, hd, boltCnt.toIntOrNull() ?: 0, num(cornerD, 0.0), num(pcdD, a * 0.75), 1)
-            ParametricShapeType.GUSSET -> ShapeGenerator.createGusset(a, b, hd, 1)
-            ParametricShapeType.POLYGON -> ShapeGenerator.createPolygon(polySides.toIntOrNull() ?: 6, a, hd, 1)
+    var customHoles by remember { mutableStateOf<List<CustomHole>>(emptyList()) }
+    var holeCenterXStr by remember { mutableStateOf("50") }
+    var holeCenterYStr by remember { mutableStateOf("50") }
+    var holeDiamStr by remember { mutableStateOf("10") }
+
+    fun pNum(t: String, def: Double): Double = t.replace(',', '.').trim().toDoubleOrNull() ?: def
+
+    val previewShape = remember(
+        shapeType, dimA, dimB, holeMainD, cornerHoleD, cornerOffset,
+        boltCount, boltPcd, polySides, cornerTreatment, cornerValueStr, customHoles
+    ) {
+        val cv = pNum(cornerValueStr, 0.0)
+        when (shapeType) {
+            ParametricShapeType.RECTANGLE -> ShapeGenerator.createRectangle(
+                width = pNum(dimA, 200.0),
+                height = pNum(dimB, 100.0),
+                cornerHoleD = pNum(cornerHoleD, 0.0),
+                cornerOffset = pNum(cornerOffset, 15.0),
+                centerHoleD = pNum(holeMainD, 0.0),
+                quantity = 1,
+                cornerTreatment = cornerTreatment,
+                cornerValue = cv,
+                customHoles = customHoles
+            )
+            ParametricShapeType.FLANGE -> ShapeGenerator.createFlange(
+                outerD = pNum(dimA, 200.0),
+                innerD = pNum(holeMainD, 80.0),
+                boltCount = boltCount.toIntOrNull() ?: 4,
+                boltD = pNum(cornerHoleD, 12.0),
+                pcd = pNum(boltPcd, 150.0),
+                quantity = 1,
+                customHoles = customHoles
+            )
+            ParametricShapeType.GUSSET -> ShapeGenerator.createGusset(
+                cathetX = pNum(dimA, 150.0),
+                cathetY = pNum(dimB, 150.0),
+                holeD = pNum(holeMainD, 0.0),
+                quantity = 1,
+                cornerTreatment = cornerTreatment,
+                cornerValue = cv,
+                customHoles = customHoles
+            )
+            ParametricShapeType.POLYGON -> ShapeGenerator.createPolygon(
+                sides = polySides.toIntOrNull() ?: 6,
+                outerD = pNum(dimA, 120.0),
+                holeD = pNum(holeMainD, 0.0),
+                quantity = 1,
+                customHoles = customHoles
+            )
         }
     }
-
-    val previewShape = buildCurrentShape()
-
     Column(
         modifier = Modifier
             .fillMaxSize()
             .padding(16.dp)
             .verticalScroll(rememberScrollState()),
-        verticalArrangement = Arrangement.spacedBy(8.dp)
+        verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
-        Text("TRUMPF TruLaser 3030 — Конструктор деталей", style = MaterialTheme.typography.titleMedium)
+        Text("TRUMPF TruLaser 3030 (3200 Вт)", style = MaterialTheme.typography.titleLarge)
+        Text("Конструктор параметрических деталей", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.secondary)
+
         TabRow(selectedTabIndex = selectedTab) {
             Tab(selected = selectedTab == 0, onClick = { onSelectTab(0) }, text = { Text("Раскрой") })
             Tab(selected = selectedTab == 1, onClick = { onSelectTab(1) }, text = { Text("Редактор .LST") })
@@ -106,12 +152,14 @@ fun ShapeDesignerTab(
             Tab(selected = selectedTab == 3, onClick = { onSelectTab(3) }, text = { Text("Код .LST") })
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
-        ) {
-            ParametricShapeType.entries.forEach { t ->
-                FilterChip(selected = shapeType == t, onClick = { shapeType = t }, label = { Text(t.label) })
+        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            ParametricShapeType.entries.forEach { st ->
+                FilterChip(
+                    selected = shapeType == st,
+                    onClick = { shapeType = st; customHoles = emptyList() },
+                    label = { Text(st.label, maxLines = 1) },
+                    modifier = Modifier.weight(1f)
+                )
             }
         }
 
@@ -121,36 +169,72 @@ fun ShapeDesignerTab(
                     OutlinedTextField(value = dimA, onValueChange = { dimA = it }, label = { Text("Ширина X (мм)") }, modifier = Modifier.weight(1f))
                     OutlinedTextField(value = dimB, onValueChange = { dimB = it }, label = { Text("Высота Y (мм)") }, modifier = Modifier.weight(1f))
                 }
-                OutlinedTextField(value = holeD, onValueChange = { holeD = it }, label = { Text("Центр. отверстие Ø (мм, 0=нет)") }, modifier = Modifier.fillMaxWidth())
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    CornerTreatment.entries.forEach { ct ->
+                        FilterChip(
+                            selected = cornerTreatment == ct,
+                            onClick = { cornerTreatment = ct },
+                            label = { Text(ct.label, maxLines = 1) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                if (cornerTreatment != CornerTreatment.NONE) {
+                    OutlinedTextField(
+                        value = cornerValueStr,
+                        onValueChange = { cornerValueStr = it },
+                        label = { Text(if (cornerTreatment == CornerTreatment.RADIUS) "Радиус скругления R (мм)" else "Размер фаски C (мм)") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = cornerD, onValueChange = { cornerD = it }, label = { Text("Угл. отв. Ø (мм)") }, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = cornerOff, onValueChange = { cornerOff = it }, label = { Text("Отступ от угла") }, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = holeMainD, onValueChange = { holeMainD = it }, label = { Text("Центр. отв. Ø (мм)") }, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = cornerHoleD, onValueChange = { cornerHoleD = it }, label = { Text("Угловые 4 отв. Ø") }, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = cornerOffset, onValueChange = { cornerOffset = it }, label = { Text("Отступ угл.") }, modifier = Modifier.weight(1f))
                 }
             }
             ParametricShapeType.FLANGE -> {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(value = dimA, onValueChange = { dimA = it }, label = { Text("Наруж. Ø (мм)") }, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = holeD, onValueChange = { holeD = it }, label = { Text("Внутр. Ø (мм)") }, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = holeMainD, onValueChange = { holeMainD = it }, label = { Text("Внутр. Ø (мм)") }, modifier = Modifier.weight(1f))
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = boltCnt, onValueChange = { boltCnt = it }, label = { Text("Кол-во отв.") }, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = cornerD, onValueChange = { cornerD = it }, label = { Text("Отв. Ø (мм)") }, modifier = Modifier.weight(1f))
-                    OutlinedTextField(value = pcdD, onValueChange = { pcdD = it }, label = { Text("Ø центров") }, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = boltCount, onValueChange = { boltCount = it }, label = { Text("Кол-во отв.") }, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = cornerHoleD, onValueChange = { cornerHoleD = it }, label = { Text("Ø отв. (мм)") }, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = boltPcd, onValueChange = { boltPcd = it }, label = { Text("Ø центров") }, modifier = Modifier.weight(1f))
                 }
             }
             ParametricShapeType.GUSSET -> {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                     OutlinedTextField(value = dimA, onValueChange = { dimA = it }, label = { Text("Катет X (мм)") }, modifier = Modifier.weight(1f))
                     OutlinedTextField(value = dimB, onValueChange = { dimB = it }, label = { Text("Катет Y (мм)") }, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = holeMainD, onValueChange = { holeMainD = it }, label = { Text("Отв. Ø (мм)") }, modifier = Modifier.weight(1f))
                 }
-                OutlinedTextField(value = holeD, onValueChange = { holeD = it }, label = { Text("Отверстие Ø (мм, 0=нет)") }, modifier = Modifier.fillMaxWidth())
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    CornerTreatment.entries.forEach { ct ->
+                        FilterChip(
+                            selected = cornerTreatment == ct,
+                            onClick = { cornerTreatment = ct },
+                            label = { Text(ct.label, maxLines = 1) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+                if (cornerTreatment != CornerTreatment.NONE) {
+                    OutlinedTextField(
+                        value = cornerValueStr,
+                        onValueChange = { cornerValueStr = it },
+                        label = { Text(if (cornerTreatment == CornerTreatment.RADIUS) "Радиус R (мм)" else "Фаска C (мм)") },
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
             }
             ParametricShapeType.POLYGON -> {
                 Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = polySides, onValueChange = { polySides = it }, label = { Text("Кол-во граней (N)") }, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = polySides, onValueChange = { polySides = it }, label = { Text("Граней (3..24)") }, modifier = Modifier.weight(1f))
                     OutlinedTextField(value = dimA, onValueChange = { dimA = it }, label = { Text("Опис. Ø (мм)") }, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = holeMainD, onValueChange = { holeMainD = it }, label = { Text("Центр. Ø (мм)") }, modifier = Modifier.weight(1f))
                 }
-                OutlinedTextField(value = holeD, onValueChange = { holeD = it }, label = { Text("Центр. отверстие Ø (мм)") }, modifier = Modifier.fillMaxWidth())
             }
         }
 
@@ -159,32 +243,50 @@ fun ShapeDesignerTab(
             colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
         ) {
             Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Text(
-                    text = String.format(
-                        Locale.US,
-                        "Визуализация: %s (%.1f × %.1f мм | Отв.: %d)",
-                        previewShape.name, previewShape.width, previewShape.height, previewShape.contours.count { it.isHole }
-                    ),
-                    style = MaterialTheme.typography.labelMedium
-                )
-                PartPreviewThumb(part = previewShape, modifier = Modifier.fillMaxWidth().height(200.dp))
+                Text("Добавить отверстие по координатам центра (от левого нижнего угла 0,0):", style = MaterialTheme.typography.labelMedium)
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                    OutlinedTextField(value = holeCenterXStr, onValueChange = { holeCenterXStr = it }, label = { Text("Центр X") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = holeCenterYStr, onValueChange = { holeCenterYStr = it }, label = { Text("Центр Y") }, singleLine = true, modifier = Modifier.weight(1f))
+                    OutlinedTextField(value = holeDiamStr, onValueChange = { holeDiamStr = it }, label = { Text("Ø (мм)") }, singleLine = true, modifier = Modifier.weight(1f))
+                    Button(
+                        onClick = {
+                            val hx = pNum(holeCenterXStr, 0.0)
+                            val hy = pNum(holeCenterYStr, 0.0)
+                            val hd = pNum(holeDiamStr, 0.0)
+                            if (hd > 0.2) {
+                                customHoles = customHoles + CustomHole(hx, hy, hd)
+                            }
+                        },
+                        contentPadding = PaddingValues(horizontal = 10.dp)
+                    ) { Text("+ Отв.") }
+                }
+                if (customHoles.isNotEmpty()) {
+                    customHoles.forEachIndexed { hIdx, h ->
+                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                            Text(String.format(Locale.US, "Отв. #%d: X=%.1f, Y=%.1f, Ø%.1f мм", hIdx + 1, h.x, h.y, h.diameter), style = MaterialTheme.typography.bodySmall)
+                            TextButton(onClick = { customHoles = customHoles.toMutableList().apply { removeAt(hIdx) } }) {
+                                Text("Удалить ✕", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
+                            }
+                        }
+                    }
+                }
             }
         }
+
+        PartPreviewThumb(part = previewShape, modifier = Modifier.fillMaxWidth().height(190.dp))
 
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(
                 onClick = {
                     onAddToLibrary(previewShape)
+                    Toast.makeText(context, "Деталь «${previewShape.name}» добавлена в библиотеку", Toast.LENGTH_SHORT).show()
                     onSelectTab(0)
-                    Toast.makeText(context, "Деталь добавлена в библиотеку", Toast.LENGTH_SHORT).show()
                 },
                 modifier = Modifier.weight(1f)
-            ) { Text("+ В библиотеку") }
-
-            OutlinedButton(
-                onClick = { onExportDxf(previewShape) },
-                modifier = Modifier.weight(1f)
-            ) { Text("Сохранить .DXF") }
+            ) { Text("В библиотеку раскроя") }
+            OutlinedButton(onClick = { onExportDxf(previewShape) }, modifier = Modifier.weight(1f)) {
+                Text("Сохранить .DXF")
+            }
         }
     }
 }
