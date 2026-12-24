@@ -16,6 +16,24 @@ android {
         versionName = "1.$runNumber"
     }
 
+    signingConfigs {
+        getByName("debug") {
+            val ksFile = file("trumpf_debug.jks")
+            if (ksFile.exists()) {
+                storeFile = ksFile
+                storePassword = "trumpf3030"
+                keyAlias = "trumpfkey"
+                keyPassword = "trumpf3030"
+            }
+        }
+    }
+
+    buildTypes {
+        getByName("debug") {
+            signingConfig = signingConfigs.getByName("debug")
+        }
+    }
+
     buildFeatures {
         compose = true
     }
