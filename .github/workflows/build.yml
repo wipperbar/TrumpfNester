@@ -17,6 +17,19 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
+      - name: Generate Fixed Signing Key
+        run: |
+          keytool -genkeypair -v \
+            -keystore app/trumpf_debug.jks \
+            -storepass trumpf3030 \
+            -alias trumpfkey \
+            -keypass trumpf3030 \
+            -keyalg RSA \
+            -keysize 2048 \
+            -startdate "2024/01/01 00:00:00" \
+            -validity 10000 \
+            -dname "CN=Vasiliy Trumpf, OU=TruLaser3030, O=TrumpfNester, L=Brest, C=BY"
+
       - name: Setup Gradle
         uses: gradle/actions/setup-gradle@v3
         with:
@@ -30,4 +43,3 @@ jobs:
         with:
           name: TrumpfNester-APK
           path: app/build/outputs/apk/debug/app-debug.apk
-          
