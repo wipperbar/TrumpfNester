@@ -149,16 +149,14 @@ fun NesterScreen(
     var partSpacing by remember { mutableStateOf("5.0") }
     var edgeMargin by remember { mutableStateOf("10.0") }
 
-    var selectedMetal by remember { mutableStateOf(MetalType.STEEL_1_0038) }
+    var selectedMetal by remember { mutableStateOf(MetalType.BLACK_STEEL) }
     var selectedAlignment by remember { mutableStateOf(NestAlignment.BOTTOM_LEFT) }
     var selectedOrientation by remember { mutableStateOf(NestOrientation.AUTO) }
     var autoRotateForEconomy by remember { mutableStateOf(true) }
     var nestInScrapWindows by remember { mutableStateOf(true) }
 
     var outerLeadIn by remember { mutableStateOf("3.0") }
-    var outerLeadOut by remember { mutableStateOf("1.5") }
     var holeLeadIn by remember { mutableStateOf("2.0") }
-    var holeLeadOut by remember { mutableStateOf("1.0") }
 
     var isNesting by remember { mutableStateOf(false) }
     var placedParts by remember { mutableStateOf<List<PlacedPart>>(emptyList()) }
@@ -193,7 +191,7 @@ fun NesterScreen(
     val currentCfg = remember(
         sheetW, sheetH, thickness, partSpacing, edgeMargin,
         selectedMetal, selectedAlignment, selectedOrientation, autoRotateForEconomy, nestInScrapWindows,
-        outerLeadIn, outerLeadOut, holeLeadIn, holeLeadOut
+        outerLeadIn, holeLeadIn
     ) {
         SheetConfig(
             sheetWidth = sheetW.toDoubleOrNull() ?: 2500.0,
@@ -207,9 +205,7 @@ fun NesterScreen(
             autoRotateForEconomy = autoRotateForEconomy,
             nestInScrapWindows = nestInScrapWindows,
             outerLeadInLength = outerLeadIn.toDoubleOrNull() ?: 3.0,
-            outerLeadOutLength = outerLeadOut.toDoubleOrNull() ?: 1.5,
-            holeLeadInLength = holeLeadIn.toDoubleOrNull() ?: 2.0,
-            holeLeadOutLength = holeLeadOut.toDoubleOrNull() ?: 1.0
+            holeLeadInLength = holeLeadIn.toDoubleOrNull() ?: 2.0
         )
     }
 
@@ -259,6 +255,7 @@ fun NesterScreen(
             selectedIndices = emptySet()
         }
     }
+
     // === БЛОК 4: ФАЙЛОВЫЕ ДИАЛОГИ ИМПОРТА И ПРИЁМ ФАЙЛОВ ИЗ СИСТЕМЫ ===
     fun importExternalFileUri(uri: Uri, autoPlaceIfEmpty: Boolean = false) {
         var realName = "part_${libraryParts.size + 1}.dxf"
@@ -498,7 +495,7 @@ fun NesterScreen(
         applyPlacedPartsWithHistory(mut)
     }
 
-    // === БЛОК 6: КОМПАКТНАЯ ШАПКА СТАНКА И НИЖНЯЯ НАВИГАЦИОННАЯ ПАНЕЛЬ ===
+     // === БЛОК 6: КОМПАКТНАЯ ШАПКА СТАНКА И НИЖНЯЯ НАВИГАЦИОННАЯ ПАНЕЛЬ ===
     val scrollState = rememberScrollState()
     val scrollEnabled = zoomScale <= 1.05f && selectedIndices.isEmpty() && !boxSelectMode && !hatchTapMode && !contourEngraveMode
 
@@ -533,7 +530,7 @@ fun NesterScreen(
                             )
                         }
                         Text(
-                            text = "${selectedMetal.dinNumber} • ${thickness} мм • ${sheetW}×${sheetH}",
+                            text = "${selectedMetal.isoGroup} • ${thickness} мм • ${sheetW}×${sheetH}",
                             color = Color(0xFF38BDF8),
                             style = MaterialTheme.typography.labelSmall
                         )
@@ -672,7 +669,6 @@ fun NesterScreen(
                         Text("Активный .LST: $fname", style = MaterialTheme.typography.labelSmall, color = Color(0xFF10B981))
                     }
                 }
-
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     border = BorderStroke(1.dp, Color(0xFF334155)),
@@ -709,7 +705,6 @@ fun NesterScreen(
                                 OutlinedTextField(value = partSpacing, onValueChange = { partSpacing = it }, label = { Text("Между дет. мм") }, modifier = Modifier.weight(1f), singleLine = true)
                                 OutlinedTextField(value = edgeMargin, onValueChange = { edgeMargin = it }, label = { Text("Отступ края мм") }, modifier = Modifier.weight(1f), singleLine = true)
                             }
-
                             var metalMenuExpanded by remember { mutableStateOf(false) }
                             Box {
                                 OutlinedButton(
@@ -717,12 +712,12 @@ fun NesterScreen(
                                     modifier = Modifier.fillMaxWidth(),
                                     border = BorderStroke(1.dp, Color(0xFF475569))
                                 ) {
-                                    Text("Материал: ${selectedMetal.displayName} (DIN ${selectedMetal.dinNumber})", maxLines = 1)
+                                    Text("Материал: ${selectedMetal.displayName} (DIN ${selectedMetal.isoGroup})", maxLines = 1)
                                 }
                                 DropdownMenu(expanded = metalMenuExpanded, onDismissRequest = { metalMenuExpanded = false }) {
                                     MetalType.entries.forEach { metal ->
                                         DropdownMenuItem(
-                                            text = { Text("${metal.displayName} (DIN ${metal.dinNumber})") },
+                                            text = { Text("${metal.displayName} (DIN ${metal.isoGroup})") },
                                             onClick = { selectedMetal = metal; metalMenuExpanded = false }
                                         )
                                     }
@@ -733,11 +728,11 @@ fun NesterScreen(
                                 var alignExpanded by remember { mutableStateOf(false) }
                                 Box(modifier = Modifier.weight(1f)) {
                                     OutlinedButton(onClick = { alignExpanded = true }, modifier = Modifier.fillMaxWidth(), border = BorderStroke(1.dp, Color(0xFF475569))) {
-                                        Text(selectedAlignment.displayName, maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                                        Text(selectedAlignment.label, maxLines = 1, style = MaterialTheme.typography.labelSmall)
                                     }
                                     DropdownMenu(expanded = alignExpanded, onDismissRequest = { alignExpanded = false }) {
                                         NestAlignment.entries.forEach { al ->
-                                            DropdownMenuItem(text = { Text(al.displayName) }, onClick = { selectedAlignment = al; alignExpanded = false })
+                                            DropdownMenuItem(text = { Text(al.label) }, onClick = { selectedAlignment = al; alignExpanded = false })
                                         }
                                     }
                                 }
@@ -745,16 +740,15 @@ fun NesterScreen(
                                 var orientExpanded by remember { mutableStateOf(false) }
                                 Box(modifier = Modifier.weight(1f)) {
                                     OutlinedButton(onClick = { orientExpanded = true }, modifier = Modifier.fillMaxWidth(), border = BorderStroke(1.dp, Color(0xFF475569))) {
-                                        Text(selectedOrientation.displayName, maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                                        Text(selectedOrientation.label, maxLines = 1, style = MaterialTheme.typography.labelSmall)
                                     }
                                     DropdownMenu(expanded = orientExpanded, onDismissRequest = { orientExpanded = false }) {
                                         NestOrientation.entries.forEach { or ->
-                                            DropdownMenuItem(text = { Text(or.displayName) }, onClick = { selectedOrientation = or; orientExpanded = false })
+                                            DropdownMenuItem(text = { Text(or.label) }, onClick = { selectedOrientation = or; orientExpanded = false })
                                         }
                                     }
                                 }
                             }
-
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 FilterChip(
                                     selected = autoRotateForEconomy,
@@ -770,15 +764,14 @@ fun NesterScreen(
                                 )
                             }
 
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                                OutlinedTextField(value = outerLeadIn, onValueChange = { outerLeadIn = it }, label = { Text("Врез нар.") }, modifier = Modifier.weight(1f), singleLine = true)
-                                OutlinedTextField(value = outerLeadOut, onValueChange = { outerLeadOut = it }, label = { Text("Вых нар.") }, modifier = Modifier.weight(1f), singleLine = true)
-                                OutlinedTextField(value = holeLeadIn, onValueChange = { holeLeadIn = it }, label = { Text("Врез отв.") }, modifier = Modifier.weight(1f), singleLine = true)
-                                OutlinedTextField(value = holeLeadOut, onValueChange = { holeLeadOut = it }, label = { Text("Вых отв.") }, modifier = Modifier.weight(1f), singleLine = true)
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                OutlinedTextField(value = outerLeadIn, onValueChange = { outerLeadIn = it }, label = { Text("Врезка наруж. мм") }, modifier = Modifier.weight(1f), singleLine = true)
+                                OutlinedTextField(value = holeLeadIn, onValueChange = { holeLeadIn = it }, label = { Text("Врезка отв. мм") }, modifier = Modifier.weight(1f), singleLine = true)
                             }
                         }
                     }
                 }
+            
 
                 // === БЛОК 8: БИБЛИОТЕКА ДЕТАЛЕЙ И РАСКЛАДКА НА ЛИСТ ===
                 if (selectedTab == 0 && libraryParts.isNotEmpty()) {
@@ -940,10 +933,12 @@ fun NesterScreen(
                         }
                     }
                 }
+
                 // === БЛОК 10: ТРИ КАРТОЧКИ ПОКАЗАТЕЛЕЙ (КИМ, ВЕС, ВРЕМЯ РЕЗКИ) ===
                 val stats = remember(placedParts, currentCfg) {
-                    TrumpfLstGenerator.calculateStats(currentCfg, placedParts)
+                    CuttingCalculator.calculate(currentCfg, placedParts)
                 }
+                val realPartsCount = placedParts.count { !it.isGridCut }
 
                 if (placedParts.isNotEmpty()) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -960,7 +955,7 @@ fun NesterScreen(
                                     fontWeight = FontWeight.ExtraBold,
                                     color = Color(0xFF10B981)
                                 )
-                                Text("${stats.totalPartsCount} дет.", style = MaterialTheme.typography.labelSmall, color = Color(0xFF64748B))
+                                Text("$realPartsCount дет.", style = MaterialTheme.typography.labelSmall, color = Color(0xFF64748B))
                             }
                         }
 
@@ -980,7 +975,6 @@ fun NesterScreen(
                                 Text(String.format(Locale.US, "Лист: %.1f кг", stats.sheetWeightKg), style = MaterialTheme.typography.labelSmall, color = Color(0xFF64748B))
                             }
                         }
-
                         Card(
                             modifier = Modifier.weight(1f),
                             border = BorderStroke(1.dp, Color(0xFF334155)),
@@ -988,20 +982,22 @@ fun NesterScreen(
                         ) {
                             Column(modifier = Modifier.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                                 Text("Время резки", style = MaterialTheme.typography.labelSmall, color = Color(0xFF94A3B8))
-                                val mins = (stats.estimatedTimeSec / 60.0).toInt()
-                                val secs = (stats.estimatedTimeSec % 60.0).toInt()
+                                val totalSec = (stats.estimatedMinutes * 60.0).toInt()
+                                val mins = totalSec / 60
+                                val secs = totalSec % 60
                                 Text(
                                     text = "${mins}м ${secs}с",
                                     style = MaterialTheme.typography.titleMedium,
                                     fontWeight = FontWeight.ExtraBold,
                                     color = Color(0xFFF59E0B)
                                 )
-                                Text("${stats.pierceCount} врез.", style = MaterialTheme.typography.labelSmall, color = Color(0xFF64748B))
+                                Text("${stats.totalPierces} врез.", style = MaterialTheme.typography.labelSmall, color = Color(0xFF64748B))
                             }
                         }
                     }
                 }
             }
+                
             // === БЛОК 11: ВКЛАДКИ КОНСТРУКТОР И РЕДАКТОР КОДА .LST ===
             if (selectedTab == 2) {
                 ShapeDesignerTab(
