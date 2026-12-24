@@ -5,7 +5,7 @@ import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.sin
 
-// === БЛОК 1: СТРУКТУРЫ ГАБАРИТОВ И ТОЧНАЯ ПРОВЕРКА ЗАЗОРА МЕЖДУ КОНТУРАМИ ===
+// === БЛОК 1: СТРУКТУРЫ ГАБАРИТОВ, ОКРУЖНОСТЕЙ И ТОЧНАЯ ПРОВЕРКА ЗАЗОРА МЕЖДУ КОНТУРАМИ ===
 object NesterEngine {
 
     private data class RectMm(val x1: Double, val y1: Double, val x2: Double, val y2: Double) {
@@ -18,6 +18,15 @@ object NesterEngine {
     }
 
     private data class SegMm(val x1: Double, val y1: Double, val x2: Double, val y2: Double)
+
+    private data class CircleMm(val cx: Double, val cy: Double, val r: Double)
+
+    private data class PlacedShapeData(
+        val rect: RectMm,
+        val outerSegs: List<SegMm>,
+        val holePolys: List<List<SegMm>>,
+        val circles: List<CircleMm>
+    )
 
     private fun pointToSegDist(px: Double, py: Double, s: SegMm): Double {
         val dx = s.x2 - s.x1
@@ -57,48 +66,89 @@ object NesterEngine {
         return inside
     }
 
-    // === БЛОК 2: ШАБЛОНЫ КОНТУРОВ ПОД ЛЮБЫМ УГЛОМ И ИЗВЛЕЧЕНИЕ СЕГМЕНТОВ ===
-    private fun buildRotatedTemplate(part: DxfPart, rotDeg: Double): Triple<Double, Double, List<SegMm>> {
+    // Точка находится в металле детали, если она внутри наружного контура, но ВНЕ всех внутренних отверстий
+    private fun isPointInMetal(px: Double, py: Double, outerSegs: List<SegMm>, holePolys: List<List<SegMm>>): Boolean {
+        if (!isPointInSegPoly(px, py, outerSegs)) return false
+        for (hole in holePolys) {
+            if (isPointInSegPoly(px, py, hole)) return false
+        }
+        return true
+    }
+
+    // === БЛОК 2: ШАБЛОНЫ КОНТУРОВ ПОД ЛЮБЫМ УГЛОМ (НАРУЖНЫЙ, ОТВЕРСТИЯ И ОКРУЖНОСТИ) ===
+    private data class RotatedTemplate(
+        val width: Double,
+        val height: Double,
+        val outerSegs: List<SegMm>,
+        val holePolys: List<List<SegMm>>,
+        val circles: List<CircleMm>
+    )
+
+    private fun buildRotatedTemplate(part: DxfPart, rotDeg: Double): RotatedTemplate {
         val rad = Math.toRadians(rotDeg)
         val cosA = cos(rad)
         val sinA = sin(rad)
         fun rotPt(lx: Double, ly: Double): Pair<Double, Double> =
             (lx * cosA - ly * sinA) to (lx * sinA + ly * cosA)
 
-        val rawSegs = mutableListOf<SegMm>()
-        part.contours.forEach { c ->
-            if (!c.isHole && !c.isEngraving) {
-                c.entities.forEach { e ->
-                    when (e) {
-                        is DxfEntity.Line -> {
-                            val p1 = rotPt(e.start.x, e.start.y)
-                            val p2 = rotPt(e.end.x, e.end.y)
-                            rawSegs.add(SegMm(p1.first, p1.second, p2.first, p2.second))
+        fun contourToSegs(c: DxfContour): List<SegMm> {
+            val out = mutableListOf<SegMm>()
+            c.entities.forEach { e ->
+                when (e) {
+                    is DxfEntity.Line -> {
+                        val p1 = rotPt(e.start.x, e.start.y)
+                        val p2 = rotPt(e.end.x, e.end.y)
+                        out.add(SegMm(p1.first, p1.second, p2.first, p2.second))
+                    }
+                    is DxfEntity.Arc -> {
+                        val steps = if (e.isFullCircle) 24 else 8
+                        val sRad = Math.toRadians(e.startAngleDeg)
+                        val sweep = if (e.isFullCircle) 360.0 else ((e.endAngleDeg - e.startAngleDeg + 360.0) % 360.0)
+                        var prev = rotPt(e.center.x + e.radius * cos(sRad), e.center.y + e.radius * sin(sRad))
+                        for (st in 1..steps) {
+                            val ang = sRad + Math.toRadians(sweep * st / steps)
+                            val cur = rotPt(e.center.x + e.radius * cos(ang), e.center.y + e.radius * sin(ang))
+                            out.add(SegMm(prev.first, prev.second, cur.first, cur.second))
+                            prev = cur
                         }
-                        is DxfEntity.Arc -> {
-                            val steps = if (e.isFullCircle) 16 else 6
-                            val sRad = Math.toRadians(e.startAngleDeg)
-                            val sweep = if (e.isFullCircle) 360.0 else ((e.endAngleDeg - e.startAngleDeg + 360.0) % 360.0)
-                            var prev = rotPt(e.center.x + e.radius * cos(sRad), e.center.y + e.radius * sin(sRad))
-                            for (st in 1..steps) {
-                                val ang = sRad + Math.toRadians(sweep * st / steps)
-                                val cur = rotPt(e.center.x + e.radius * cos(ang), e.center.y + e.radius * sin(ang))
-                                rawSegs.add(SegMm(prev.first, prev.second, cur.first, cur.second))
-                                prev = cur
-                            }
+                    }
+                }
+            }
+            return out
+        }
+
+        val rawOuter = mutableListOf<SegMm>()
+        val rawHoles = mutableListOf<List<SegMm>>()
+        val rawCircles = mutableListOf<CircleMm>()
+
+        part.contours.forEach { c ->
+            if (!c.isEngraving) {
+                if (c.isHole) {
+                    rawHoles.add(contourToSegs(c))
+                } else {
+                    rawOuter.addAll(contourToSegs(c))
+                    c.entities.forEach { e ->
+                        if (e is DxfEntity.Arc && e.isFullCircle) {
+                            val rc = rotPt(e.center.x, e.center.y)
+                            rawCircles.add(CircleMm(rc.first, rc.second, e.radius))
                         }
                     }
                 }
             }
         }
+
         val corners = listOf(0.0 to 0.0, part.width to 0.0, 0.0 to part.height, part.width to part.height)
             .map { rotPt(it.first, it.second) }
         val minX = corners.minOf { it.first }
         val minY = corners.minOf { it.second }
         val maxX = corners.maxOf { it.first }
         val maxY = corners.maxOf { it.second }
-        val normSegs = rawSegs.map { SegMm(it.x1 - minX, it.y1 - minY, it.x2 - minX, it.y2 - minY) }
-        return Triple(maxX - minX, maxY - minY, normSegs)
+
+        val normOuter = rawOuter.map { SegMm(it.x1 - minX, it.y1 - minY, it.x2 - minX, it.y2 - minY) }
+        val normHoles = rawHoles.map { h -> h.map { SegMm(it.x1 - minX, it.y1 - minY, it.x2 - minX, it.y2 - minY) } }
+        val normCircles = rawCircles.map { CircleMm(it.cx - minX, it.cy - minY, it.r) }
+
+        return RotatedTemplate(maxX - minX, maxY - minY, normOuter, normHoles, normCircles)
     }
 
     private fun originForBounds(boxX: Double, boxY: Double, part: DxfPart, rotDeg: Double): Pair<Double, Double> {
@@ -130,7 +180,7 @@ object NesterEngine {
                             segs.add(SegMm(p1.first, p1.second, p2.first, p2.second))
                         }
                         is DxfEntity.Arc -> {
-                            val steps = if (e.isFullCircle) 16 else 6
+                            val steps = if (e.isFullCircle) 24 else 8
                             val sRad = Math.toRadians(e.startAngleDeg)
                             val sweep = if (e.isFullCircle) 360.0 else ((e.endAngleDeg - e.startAngleDeg + 360.0) % 360.0)
                             var prev = tr(e.center.x + e.radius * cos(sRad), e.center.y + e.radius * sin(sRad))
@@ -148,7 +198,7 @@ object NesterEngine {
         return segs
     }
 
-    // === БЛОК 3: ДВУХЭТАПНАЯ ПРОМЫШЛЕННАЯ РАСКЛАДКА (СЕТКА + ДОБОР ОСТАТКА С ПОВОРОТОМ) ===
+    // === БЛОК 3: ДВУХЭТАПНАЯ ПРОМЫШЛЕННАЯ РАСКЛАДКА (СЕТКА + ДОБОР + УКЛАДКА В КАРМАНЫ БЕЗ НАЕЗДА НА СТЕНКИ) ===
     fun nest(parts: List<DxfPart>, config: SheetConfig): List<PlacedPart> {
         return nestWithStats(parts, config).placedParts
     }
@@ -158,7 +208,7 @@ object NesterEngine {
         if (validGroups.isEmpty()) return NestResult(emptyList(), 0, 0)
 
         val placed = mutableListOf<PlacedPart>()
-        val placedSegments = mutableListOf<Pair<RectMm, List<SegMm>>>()
+        val placedShapes = mutableListOf<PlacedShapeData>()
 
         val margin = config.edgeMargin
         val gap = maxOf(config.partSpacing, 1.0)
@@ -169,26 +219,55 @@ object NesterEngine {
         val alignRight = config.nestAlignment == NestAlignment.BOTTOM_RIGHT || config.nestAlignment == NestAlignment.TOP_RIGHT
         val alignBottom = config.nestAlignment == NestAlignment.BOTTOM_LEFT || config.nestAlignment == NestAlignment.BOTTOM_RIGHT
 
-        val templateCache = mutableMapOf<Pair<String, Double>, Triple<Double, Double, List<SegMm>>>()
+        val templateCache = mutableMapOf<Pair<String, Double>, RotatedTemplate>()
         fun getTemplate(part: DxfPart, rot: Double) =
             templateCache.getOrPut(part.name to rot) { buildRotatedTemplate(part, rot) }
 
-        fun isValidPosition(bx: Double, by: Double, pw: Double, ph: Double, localSegs: List<SegMm>): Boolean {
+        fun isValidPosition(bx: Double, by: Double, tmpl: RotatedTemplate): Boolean {
+            val pw = tmpl.width; val ph = tmpl.height
             if (bx < minX - 0.01 || bx + pw > maxX + 0.01) return false
             if (by < minY - 0.01 || by + ph > maxY + 0.01) return false
             val candRect = RectMm(bx, by, bx + pw, by + ph)
-            val worldSegs = localSegs.map { SegMm(it.x1 + bx, it.y1 + by, it.x2 + bx, it.y2 + by) }
+            val worldOuter = tmpl.outerSegs.map { SegMm(it.x1 + bx, it.y1 + by, it.x2 + bx, it.y2 + by) }
+            val worldHoles = tmpl.holePolys.map { h -> h.map { SegMm(it.x1 + bx, it.y1 + by, it.x2 + bx, it.y2 + by) } }
+            val worldCircles = tmpl.circles.map { CircleMm(it.cx + bx, it.cy + by, it.r) }
+            val midX = bx + pw * 0.5; val midY = by + ph * 0.5
 
-            for ((otherRect, otherSegs) in placedSegments) {
-                if (candRect.intersects(otherRect, gap - 0.01)) {
-                    for (s1 in worldSegs) {
-                        for (s2 in otherSegs) {
+            for (other in placedShapes) {
+                if (candRect.intersects(other.rect, gap - 0.01)) {
+                    // 1. Точная проверка дистанции между всеми сегментами контуров
+                    for (s1 in worldOuter) {
+                        for (s2 in other.outerSegs) {
                             if (segToSegDist(s1, s2) < gap - 0.02) return false
                         }
                     }
+                    // 2. Точная проверка для круглых деталей/окружностей (чтобы шайба не касалась стенок)
+                    for (c1 in worldCircles) {
+                        for (s2 in other.outerSegs) {
+                            if (pointToSegDist(c1.cx, c1.cy, s2) - c1.r < gap - 0.02) return false
+                        }
+                    }
+                    for (c2 in other.circles) {
+                        for (s1 in worldOuter) {
+                            if (pointToSegDist(c2.cx, c2.cy, s1) - c2.r < gap - 0.02) return false
+                        }
+                    }
+                    // 3. Проверка непопадания новой детали в металл (стенки) существующей детали
+                    if (isPointInMetal(midX, midY, other.outerSegs, other.holePolys)) return false
+                    for (s1 in worldOuter) {
+                        if (isPointInMetal(s1.x1, s1.y1, other.outerSegs, other.holePolys)) return false
+                    }
+                    // 4. Обратная проверка непопадания существующей детали в металл новой детали
+                    val oMidX = (other.rect.x1 + other.rect.x2) * 0.5
+                    val oMidY = (other.rect.y1 + other.rect.y2) * 0.5
+                    if (isPointInMetal(oMidX, oMidY, worldOuter, worldHoles)) return false
+                    for (s2 in other.outerSegs) {
+                        if (isPointInMetal(s2.x1, s2.y1, worldOuter, worldHoles)) return false
+                    }
+                    // 5. Если выключена укладка в окна/отходы — запрет любого вложения внутрь наружного контура
                     if (!config.nestInScrapWindows) {
-                        if (worldSegs.isNotEmpty() && isPointInSegPoly(worldSegs[0].x1, worldSegs[0].y1, otherSegs)) return false
-                        if (otherSegs.isNotEmpty() && isPointInSegPoly(otherSegs[0].x1, otherSegs[0].y1, worldSegs)) return false
+                        if (isPointInSegPoly(midX, midY, other.outerSegs)) return false
+                        if (isPointInSegPoly(oMidX, oMidY, worldOuter)) return false
                     }
                 }
             }
@@ -196,16 +275,18 @@ object NesterEngine {
         }
 
         fun addPlacedInstance(part: DxfPart, bx: Double, by: Double, rot: Double) {
-            val (fw, fh, localSegs) = getTemplate(part, rot)
+            val tmpl = getTemplate(part, rot)
             val (ox, oy) = originForBounds(bx, by, part, rot)
             placed.add(PlacedPart(part = part, x = ox, y = oy, rotationAngle = rot))
-            val worldSegs = localSegs.map { SegMm(it.x1 + bx, it.y1 + by, it.x2 + bx, it.y2 + by) }
-            placedSegments.add(RectMm(bx, by, bx + fw, by + fh) to worldSegs)
+            val worldOuter = tmpl.outerSegs.map { SegMm(it.x1 + bx, it.y1 + by, it.x2 + bx, it.y2 + by) }
+            val worldHoles = tmpl.holePolys.map { h -> h.map { SegMm(it.x1 + bx, it.y1 + by, it.x2 + bx, it.y2 + by) } }
+            val worldCircles = tmpl.circles.map { CircleMm(it.cx + bx, it.cy + by, it.r) }
+            placedShapes.add(PlacedShapeData(RectMm(bx, by, bx + tmpl.width, by + tmpl.height), worldOuter, worldHoles, worldCircles))
         }
 
         val leftoverParts = mutableListOf<DxfPart>()
 
-        // ЭТАП 1: Быстрая укладка одинаковых деталей регулярными рядами и столбцами
+        // ЭТАП 1: Регулярные ряды и столбцы для одинаковых деталей
         for (group in validGroups) {
             val qty = group.quantity
             val baseRotations = when (config.nestOrientation) {
@@ -218,19 +299,18 @@ object NesterEngine {
                 }
             }
 
-            // Выбираем, какая регулярная сетка (0° или 90°) вместит больше деталей на свободное поле
             var bestGridLayout: List<Triple<Double, Double, Double>> = emptyList()
 
             for (rot in baseRotations) {
-                val (pw, ph, localSegs) = getTemplate(group, rot)
-                // Вычисляем минимальный плотный шаг по X с учётом вложения соседней детали в ряду
+                val tmpl = getTemplate(group, rot)
+                val pw = tmpl.width; val ph = tmpl.height
                 var stepX = pw + gap
                 if (config.autoRotateForEconomy && qty >= 2) {
                     var testX = pw + gap
                     val minTryX = (pw * 0.45).coerceAtLeast(gap + 2.0)
                     while (testX - 2.0 >= minTryX) {
-                        val s1 = localSegs
-                        val s2 = localSegs.map { SegMm(it.x1 + (testX - 2.0), it.y1, it.x2 + (testX - 2.0), it.y2) }
+                        val s1 = tmpl.outerSegs
+                        val s2 = tmpl.outerSegs.map { SegMm(it.x1 + (testX - 2.0), it.y1, it.x2 + (testX - 2.0), it.y2) }
                         var ok = true
                         for (a in s1) {
                             for (b in s2) {
@@ -250,19 +330,18 @@ object NesterEngine {
                     var curX = if (alignRight) maxX - pw else minX
                     var placedInThisRow = false
                     while ((if (alignRight) curX >= minX - 0.01 else curX + pw <= maxX + 0.01) && candidatePositions.size < qty) {
-                        if (isValidPosition(curX, curY, pw, ph, localSegs)) {
+                        if (isValidPosition(curX, curY, tmpl)) {
                             candidatePositions.add(Triple(curX, curY, rot))
                             placedInThisRow = true
                             curX += if (alignRight) -stepX else stepX
                         } else {
-                            // Если место занято, аккуратно перепрыгиваем препятствие
-                            curX += if (alignRight) -(pw * 0.5 + gap).coerceAtLeast(10.0) else (pw * 0.5 + gap).coerceAtLeast(10.0)
+                            curX += if (alignRight) -(pw * 0.5 + gap).coerceAtLeast(6.0) else (pw * 0.5 + gap).coerceAtLeast(6.0)
                         }
                     }
                     curY += if (alignBottom) {
-                        if (placedInThisRow) -stepY else -(ph * 0.5 + gap).coerceAtLeast(10.0)
+                        if (placedInThisRow) -stepY else -(ph * 0.5 + gap).coerceAtLeast(6.0)
                     } else {
-                        if (placedInThisRow) stepY else (ph * 0.5 + gap).coerceAtLeast(10.0)
+                        if (placedInThisRow) stepY else (ph * 0.5 + gap).coerceAtLeast(6.0)
                     }
                 }
 
@@ -278,7 +357,8 @@ object NesterEngine {
                 leftoverParts.add(group.copy(quantity = remQty))
             }
         }
-        // === БЛОК 4: ЭТАП 2 (ДОБОР ОСТАТКА ПОД ЛЮБЫМ УГЛОМ) И ПОИСК СВОБОДНОГО МЕСТА ===
+
+        // === БЛОК 4: ЭТАП 2 (ДОБОР ОСТАТКА В КАРМАНЫ И ПОД ЛЮБЫМ УГЛОМ) И ПОИСК СВОБОДНОГО МЕСТА ===
         var unplacedCount = 0
         if (leftoverParts.isNotEmpty()) {
             val extraAngles = if (config.autoRotateForEconomy) {
@@ -291,19 +371,26 @@ object NesterEngine {
                 }
             }
 
-            // Собираем опорные координаты краёв уже уложенных деталей и краёв листа
             val anchorXs = LinkedHashSet<Double>().apply {
                 add(if (alignRight) maxX else minX)
-                placedSegments.forEach { (r, _) ->
-                    add(if (alignRight) r.x1 - gap else r.x2 + gap)
-                    add(if (alignRight) r.x2 else r.x1)
+                placedShapes.forEach { s ->
+                    add(if (alignRight) s.rect.x1 - gap else s.rect.x2 + gap)
+                    add(if (alignRight) s.rect.x2 else s.rect.x1)
+                    if (config.nestInScrapWindows && (s.rect.w > 40.0 || s.rect.h > 40.0)) {
+                        var sx = s.rect.x1 + gap
+                        while (sx < s.rect.x2 - gap) { anchorXs.add(sx); sx += 12.0 }
+                    }
                 }
             }
             val anchorYs = LinkedHashSet<Double>().apply {
                 add(if (alignBottom) maxY else minY)
-                placedSegments.forEach { (r, _) ->
-                    add(if (alignBottom) r.y1 - gap else r.y2 + gap)
-                    add(if (alignBottom) r.y2 else r.y1)
+                placedShapes.forEach { s ->
+                    add(if (alignBottom) s.rect.y1 - gap else s.rect.y2 + gap)
+                    add(if (alignBottom) s.rect.y2 else s.rect.y1)
+                    if (config.nestInScrapWindows && (s.rect.w > 40.0 || s.rect.h > 40.0)) {
+                        var sy = s.rect.y1 + gap
+                        while (sy < s.rect.y2 - gap) { anchorYs.add(sy); sy += 12.0 }
+                    }
                 }
             }
 
@@ -314,14 +401,15 @@ object NesterEngine {
                     val ysList = if (alignBottom) anchorYs.sortedDescending() else anchorYs.sorted()
 
                     for (ang in extraAngles) {
-                        val (pw, ph, localSegs) = getTemplate(remGroup, ang)
+                        val tmpl = getTemplate(remGroup, ang)
+                        val pw = tmpl.width; val ph = tmpl.height
                         for (ay in ysList) {
                             val cy = if (alignBottom) ay - ph else ay
                             if (cy < minY - 0.01 || cy + ph > maxY + 0.01) continue
                             for (ax in xsList) {
                                 val cx = if (alignRight) ax - pw else ax
                                 if (cx < minX - 0.01 || cx + pw > maxX + 0.01) continue
-                                if (isValidPosition(cx, cy, pw, ph, localSegs)) {
+                                if (isValidPosition(cx, cy, tmpl)) {
                                     addPlacedInstance(remGroup, cx, cy, ang)
                                     anchorXs.add(if (alignRight) cx - gap else cx + pw + gap)
                                     anchorYs.add(if (alignBottom) cy - gap else cy + ph + gap)
@@ -482,4 +570,9 @@ object NesterEngine {
         return realParts + gridCuts
     }
 }
+
+
+
+
+
 
