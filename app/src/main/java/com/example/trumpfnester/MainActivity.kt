@@ -11,16 +11,19 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
@@ -31,7 +34,30 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
-// === БЛОК 1: ТОЧКА ВХОДА ПРИЛОЖЕНИЯ, ПРИЁМ ВНЕШНИХ ФАЙЛОВ И ВЕРСИЯ ===
+// === БЛОК 1: ТОЧКА ВХОДА, ТЁМНАЯ ПРОМЫШЛЕННАЯ ТЕМА CAD/CAM И СТАРТОВАЯ ЗАСТАВКА ===
+private val IndustrialDarkColors = darkColorScheme(
+    primary = Color(0xFF38BDF8),
+    onPrimary = Color(0xFF090D16),
+    primaryContainer = Color(0xFF0C4A6E),
+    onPrimaryContainer = Color(0xFFE0F2FE),
+    secondary = Color(0xFF10B981),
+    onSecondary = Color(0xFF090D16),
+    secondaryContainer = Color(0xFF1E293B),
+    onSecondaryContainer = Color(0xFFF1F5F9),
+    tertiary = Color(0xFFF59E0B),
+    tertiaryContainer = Color(0xFF1E293B),
+    onTertiaryContainer = Color(0xFFFEF3C7),
+    background = Color(0xFF0B1120),
+    onBackground = Color(0xFFF8FAFC),
+    surface = Color(0xFF111827),
+    onSurface = Color(0xFFF8FAFC),
+    surfaceVariant = Color(0xFF1E293B),
+    onSurfaceVariant = Color(0xFFCBD5E1),
+    outline = Color(0xFF475569),
+    error = Color(0xFFEF4444),
+    onError = Color.White
+)
+
 class MainActivity : ComponentActivity() {
     var incomingUriState = mutableStateOf<Uri?>(null)
 
@@ -39,11 +65,27 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         extractIncomingUri(intent)?.let { incomingUriState.value = it }
         setContent {
-            MaterialTheme {
-                NesterScreen(
-                    incomingUri = incomingUriState.value,
-                    onConsumeIncomingUri = { incomingUriState.value = null }
-                )
+            MaterialTheme(colorScheme = IndustrialDarkColors) {
+                var showSplash by remember { mutableStateOf(true) }
+                val versionName = remember {
+                    try {
+                        @Suppress("DEPRECATION")
+                        packageManager.getPackageInfo(packageName, 0).versionName ?: "1.0"
+                    } catch (_: Exception) {
+                        "1.0"
+                    }
+                }
+                if (showSplash) {
+                    LaserSplashScreen(
+                        versionName = versionName,
+                        onFinished = { showSplash = false }
+                    )
+                } else {
+                    NesterScreen(
+                        incomingUri = incomingUriState.value,
+                        onConsumeIncomingUri = { incomingUriState.value = null }
+                    )
+                }
             }
         }
     }
@@ -70,7 +112,7 @@ class MainActivity : ComponentActivity() {
         return null
     }
 }
-
+// === БЛОК 2: СОСТОЯНИЕ ЭКРАНА, БИБЛИОТЕКИ ДЕТАЛЕЙ, ЛИСТА И ПАРАМЕТРОВ РЕЗКИ ===
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NesterScreen(
@@ -90,62 +132,41 @@ fun NesterScreen(
     var selectedTab by remember { mutableIntStateOf(0) }
     var loadedLstFileName by remember { mutableStateOf<String?>(null) }
     var rawLstCodeText by remember { mutableStateOf("") }
+    var isSheetConfigExpanded by remember { mutableStateOf(true) }
 
     var showHelpMenu by remember { mutableStateOf(false) }
     var showAboutDialog by remember { mutableStateOf(false) }
     var showLicenseDialog by remember { mutableStateOf(false) }
 
-
- 
-// === БЛОК 2: СОСТОЯНИЯ ПАРАМЕТРОВ ЛИСТА, ТЕХНОЛОГИИ И ХОЛСТА ===
-    var selectedMetal by remember { mutableStateOf(MetalType.BLACK_STEEL) }
-    var sheetW by remember { mutableStateOf("2500") }
-    var sheetH by remember { mutableStateOf("1250") }
-    var thickness by remember { mutableStateOf("2.0") }
-    var thicknessMenuExpanded by remember { mutableStateOf(false) }
-    var edgeMargin by remember { mutableStateOf("10") }
-    var partSpacing by remember { mutableStateOf("5") }
-
-    var showTechSettings by remember { mutableStateOf(false) }
-    var kerfCorrection by remember { mutableStateOf(false) }
-    var filmEvaporation by remember { mutableStateOf(false) }
-    var pierceMode by remember { mutableStateOf(PierceMode.NORMAL) }
-    var sprintLineCut by remember { mutableStateOf(false) }
-    var outerLeadIn by remember { mutableStateOf("3.0") }
-    var holeLeadIn by remember { mutableStateOf("2.0") }
-    var arcLeadIn by remember { mutableStateOf(false) }
-    var transitionMode by remember { mutableStateOf(TransitionMode.LIFT_HEAD) }
-    var posLevel by remember { mutableStateOf("40.0") }
-    var useMicrojoints by remember { mutableStateOf(true) }
-    var prePierceAll by remember { mutableStateOf(true) }
-    var sheetMeasure by remember { mutableStateOf(false) }
-    var autoLoadSheet by remember { mutableStateOf(true) }
-    var loadType by remember { mutableStateOf(SheetLoadType.AUTO_FULL) }
-    var autoRotateEconomy by remember { mutableStateOf(true) }
-    var nestInScrapWindows by remember { mutableStateOf(true) }
-    var markingMode by remember { mutableStateOf(MarkingMode.ENGRAVING) }
-    var nestAlignment by remember { mutableStateOf(NestAlignment.BOTTOM_LEFT) }
-    var nestOrientation by remember { mutableStateOf(NestOrientation.AUTO) }
-    var alignMenuExpanded by remember { mutableStateOf(false) }
-    var orientMenuExpanded by remember { mutableStateOf(false) }
-    var gridStepMm by remember { mutableStateOf("500") }
-
     var libraryParts by remember { mutableStateOf<List<DxfPart>>(emptyList()) }
     var libraryQtyInputs by remember { mutableStateOf<Map<Int, String>>(emptyMap()) }
     var librarySpacingInputs by remember { mutableStateOf<Map<Int, String>>(emptyMap()) }
-
     var activeNestParts by remember { mutableStateOf<List<DxfPart>>(emptyList()) }
+
+    var sheetW by remember { mutableStateOf("2500") }
+    var sheetH by remember { mutableStateOf("1250") }
+    var thickness by remember { mutableStateOf("2.0") }
+    var partSpacing by remember { mutableStateOf("5.0") }
+    var edgeMargin by remember { mutableStateOf("10.0") }
+
+    var selectedMetal by remember { mutableStateOf(MetalType.STEEL_1_0038) }
+    var selectedAlignment by remember { mutableStateOf(NestAlignment.BOTTOM_LEFT) }
+    var selectedOrientation by remember { mutableStateOf(NestOrientation.AUTO) }
+    var autoRotateForEconomy by remember { mutableStateOf(true) }
+    var nestInScrapWindows by remember { mutableStateOf(true) }
+
+    var outerLeadIn by remember { mutableStateOf("3.0") }
+    var outerLeadOut by remember { mutableStateOf("1.5") }
+    var holeLeadIn by remember { mutableStateOf("2.0") }
+    var holeLeadOut by remember { mutableStateOf("1.0") }
+
+    var isNesting by remember { mutableStateOf(false) }
     var placedParts by remember { mutableStateOf<List<PlacedPart>>(emptyList()) }
     var unplacedPartsCount by remember { mutableIntStateOf(0) }
-    var isNestingRunning by remember { mutableStateOf(false) }
+
     var undoStack by remember { mutableStateOf<List<List<PlacedPart>>>(emptyList()) }
     var redoStack by remember { mutableStateOf<List<List<PlacedPart>>>(emptyList()) }
 
-    var showPlacedList by remember { mutableStateOf(false) }
-    var isFullScreenCanvas by remember { mutableStateOf(false) }
-
-    var zoomScale by remember { mutableFloatStateOf(1f) }
-    var panOffset by remember { mutableStateOf(Offset.Zero) }
     var selectedIndices by remember { mutableStateOf<Set<Int>>(emptySet()) }
     var multiSelectTapMode by remember { mutableStateOf(false) }
     var boxSelectMode by remember { mutableStateOf(false) }
@@ -154,24 +175,75 @@ fun NesterScreen(
     var showLeadIns by remember { mutableStateOf(false) }
     var showCutPath by remember { mutableStateOf(false) }
 
+    var zoomScale by remember { mutableFloatStateOf(1f) }
+    var panOffset by remember { mutableStateOf(Offset.Zero) }
+    var isFullScreenCanvas by remember { mutableStateOf(false) }
+
     var showSnapDistanceDialog by remember { mutableStateOf(false) }
+    var snapDistanceInput by remember { mutableStateOf("5.0") }
+
     var showDeleteChoiceDialog by remember { mutableStateOf(false) }
     var deleteTargetPartIndex by remember { mutableIntStateOf(-1) }
     var generatedPartForDxf by remember { mutableStateOf<DxfPart?>(null) }
-   
- // === БЛОК 3: ИСТОРИЯ ОТМЕНЫ ДЕЙСТВИЙ И ФОНОВЫЙ ЗАПУСК РАСКЛАДКИ ===
-    fun applyPlacedPartsWithHistory(next: List<PlacedPart>) {
-        if (next != placedParts) {
+
+    // === БЛОК 3: КОНФИГУРАЦИЯ ЛИСТА, ФОНОВАЯ АВТОРАСКЛАДКА И ИСТОРИЯ ОТМЕНЫ ===
+    val sW = (sheetW.toDoubleOrNull() ?: 2500.0).toFloat()
+    val sH = (sheetH.toDoubleOrNull() ?: 1250.0).toFloat()
+
+    val currentCfg = remember(
+        sheetW, sheetH, thickness, partSpacing, edgeMargin,
+        selectedMetal, selectedAlignment, selectedOrientation, autoRotateForEconomy, nestInScrapWindows,
+        outerLeadIn, outerLeadOut, holeLeadIn, holeLeadOut
+    ) {
+        SheetConfig(
+            sheetWidth = sheetW.toDoubleOrNull() ?: 2500.0,
+            sheetHeight = sheetH.toDoubleOrNull() ?: 1250.0,
+            thickness = thickness.toDoubleOrNull() ?: 2.0,
+            partSpacing = partSpacing.toDoubleOrNull() ?: 5.0,
+            edgeMargin = edgeMargin.toDoubleOrNull() ?: 10.0,
+            metalType = selectedMetal,
+            nestAlignment = selectedAlignment,
+            nestOrientation = selectedOrientation,
+            autoRotateForEconomy = autoRotateForEconomy,
+            nestInScrapWindows = nestInScrapWindows,
+            outerLeadInLength = outerLeadIn.toDoubleOrNull() ?: 3.0,
+            outerLeadOutLength = outerLeadOut.toDoubleOrNull() ?: 1.5,
+            holeLeadInLength = holeLeadIn.toDoubleOrNull() ?: 2.0,
+            holeLeadOutLength = holeLeadOut.toDoubleOrNull() ?: 1.0
+        )
+    }
+
+    LaunchedEffect(activeNestParts, currentCfg) {
+        if (activeNestParts.isEmpty()) {
+            isNesting = false
+            return@LaunchedEffect
+        }
+        isNesting = true
+        val res = withContext(Dispatchers.Default) {
+            NesterEngine.nestWithStats(activeNestParts, currentCfg)
+        }
+        placedParts = res.placedParts
+        unplacedPartsCount = res.unplacedCount
+        undoStack = emptyList()
+        redoStack = emptyList()
+        selectedIndices = emptySet()
+        zoomScale = 1f
+        panOffset = Offset.Zero
+        isNesting = false
+    }
+
+    fun applyPlacedPartsWithHistory(newList: List<PlacedPart>) {
+        if (newList != placedParts) {
             undoStack = (undoStack + listOf(placedParts)).takeLast(30)
             redoStack = emptyList()
-            placedParts = next
+            placedParts = newList
         }
     }
 
     fun undoAction() {
         if (undoStack.isNotEmpty()) {
             val prev = undoStack.last()
-            redoStack = (redoStack + listOf(placedParts)).takeLast(30)
+            redoStack = redoStack + listOf(placedParts)
             undoStack = undoStack.dropLast(1)
             placedParts = prev
             selectedIndices = emptySet()
@@ -181,77 +253,13 @@ fun NesterScreen(
     fun redoAction() {
         if (redoStack.isNotEmpty()) {
             val next = redoStack.last()
-            undoStack = (undoStack + listOf(placedParts)).takeLast(30)
+            undoStack = undoStack + listOf(placedParts)
             redoStack = redoStack.dropLast(1)
             placedParts = next
             selectedIndices = emptySet()
         }
     }
-
-    fun parseNum(text: String, fallback: Double): Double =
-        text.replace(',', '.').trim().toDoubleOrNull() ?: fallback
-
-    fun buildConfig() = SheetConfig(
-        sheetWidth = parseNum(sheetW, 2500.0),
-        sheetHeight = parseNum(sheetH, 1250.0),
-        thickness = parseNum(thickness, 2.0),
-        metalType = selectedMetal,
-        edgeMargin = parseNum(edgeMargin, 10.0),
-        partSpacing = parseNum(partSpacing, 5.0),
-        kerfCorrection = kerfCorrection,
-        filmEvaporation = filmEvaporation,
-        pierceMode = pierceMode,
-        sprintLineCut = sprintLineCut,
-        outerLeadInLength = parseNum(outerLeadIn, 3.0),
-        holeLeadInLength = parseNum(holeLeadIn, 2.0),
-        arcLeadIn = arcLeadIn,
-        transitionMode = transitionMode,
-        posLevel = parseNum(posLevel, 40.0),
-        useMicrojoints = useMicrojoints,
-        prePierceAll = prePierceAll,
-        sheetMeasure = sheetMeasure,
-        autoLoadSheet = autoLoadSheet,
-        loadType = loadType,
-        autoRotateForEconomy = autoRotateEconomy,
-        nestInScrapWindows = nestInScrapWindows,
-        markingMode = markingMode,
-        nestAlignment = nestAlignment,
-        nestOrientation = nestOrientation
-    )
-
-    val sW = parseNum(sheetW, 2500.0).toFloat().takeIf { it > 0f } ?: 2500f
-    val sH = parseNum(sheetH, 1250.0).toFloat().takeIf { it > 0f } ?: 1250f
-    val currentCfg = buildConfig()
-
-    LaunchedEffect(
-        sheetW, sheetH, edgeMargin, partSpacing, activeNestParts,
-        autoRotateEconomy, nestInScrapWindows, nestAlignment, nestOrientation
-    ) {
-        selectedIndices = emptySet()
-        if (activeNestParts.isNotEmpty()) {
-            isNestingRunning = true
-            val cfgSnap = buildConfig()
-            val partsSnap = activeNestParts.toList()
-            val res = withContext(Dispatchers.Default) {
-                NesterEngine.nestWithStats(partsSnap, cfgSnap)
-            }
-            placedParts = res.placedParts
-            unplacedPartsCount = res.unplacedCount
-            undoStack = emptyList()
-            redoStack = emptyList()
-            isNestingRunning = false
-        } else if (selectedTab == 0) {
-            placedParts = emptyList()
-            unplacedPartsCount = 0
-            undoStack = emptyList()
-            redoStack = emptyList()
-        }
-    }
-
-    LaunchedEffect(currentCfg, placedParts) {
-        rawLstCodeText = ""
-    }
-    // === БЛОК 4: ФАЙЛОВЫЕ ДИАЛОГИ ИМПОРТА И ПРИЁМ ФАЙЛОВ ИЗ СИСТЕМЫ (VIBER / TELEGRAM / ПРОВОДНИК) ===
+    // === БЛОК 4: ФАЙЛОВЫЕ ДИАЛОГИ ИМПОРТА И ПРИЁМ ФАЙЛОВ ИЗ СИСТЕМЫ ===
     fun importExternalFileUri(uri: Uri, autoPlaceIfEmpty: Boolean = false) {
         var realName = "part_${libraryParts.size + 1}.dxf"
         context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
@@ -310,7 +318,12 @@ fun NesterScreen(
                     selectedTab = 0
                     Toast.makeText(context, "Загружено ($realName): ${foundParts.size} дет.", Toast.LENGTH_SHORT).show()
                 } else {
-                    Toast.makeText(context, "Контуры в файле «$realName» не найдены", Toast.LENGTH_LONG).show()
+                    val hint = if (realName.lowercase().endsWith(".cdr") || realName.lowercase().endsWith(".dwg")) {
+                        "Файл «$realName» использует закрытое сжатие — пересохраните в DXF или SVG"
+                    } else {
+                        "Контуры в файле «$realName» не найдены"
+                    }
+                    Toast.makeText(context, hint, Toast.LENGTH_LONG).show()
                 }
             }
         }
@@ -398,8 +411,7 @@ fun NesterScreen(
         }
     }
 
-
-    // === БЛОК 5: ОПЕРАЦИИ С ДЕТАЛЯМИ (ЗЕРКАЛО, УМНОЕ ДУБЛИРОВАНИЕ, ПОРЯДОК РЕЗКИ, МАГНИТ) ===
+    // === БЛОК 5: ОПЕРАЦИИ С ДЕТАЛЯМИ (ЗЕРКАЛО, ПОРЯДОК РЕЗКИ, УМНАЯ КОПИЯ, МАГНИТ) ===
     fun toggleMirrorPart(idx: Int, axisX: Boolean) {
         if (idx !in placedParts.indices) return
         val cur = placedParts[idx]
@@ -486,669 +498,555 @@ fun NesterScreen(
         applyPlacedPartsWithHistory(mut)
     }
 
-    // === БЛОК 6: ШАПКА ПРОГРАММЫ, МЕНЮ (?) В КРУГЕ И ПАРАМЕТРЫ МЕТАЛЛА ===
-    if (selectedTab == 0 || selectedTab == 1) {
-        Column(
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(16.dp)
-                .verticalScroll(rememberScrollState(), enabled = selectedIndices.isEmpty() && !boxSelectMode),
-            verticalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            Row(
-                modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-                Column(modifier = Modifier.weight(1f)) {
-                    Text("YVS Trumpf Laser Nester", style = MaterialTheme.typography.titleLarge)
-                    Text("TRUMPF TruLaser 3030 (3200 Вт)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.secondary)
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    FilledTonalButton(onClick = { undoAction() }, enabled = undoStack.isNotEmpty(), contentPadding = PaddingValues(horizontal = 8.dp)) { Text("↶") }
-                    FilledTonalButton(onClick = { redoAction() }, enabled = redoStack.isNotEmpty(), contentPadding = PaddingValues(horizontal = 8.dp)) { Text("↷") }
-                    Box {
-                        OutlinedIconButton(
-                            onClick = { showHelpMenu = true },
-                            shape = CircleShape,
-                            border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary),
-                            modifier = Modifier.size(34.dp)
-                        ) {
-                            Text("?", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
-                        }
-                        DropdownMenu(expanded = showHelpMenu, onDismissRequest = { showHelpMenu = false }) {
-                            DropdownMenuItem(
-                                text = { Text("Настройки") },
-                                onClick = {
-                                    showHelpMenu = false
-                                    showTechSettings = !showTechSettings
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("О программе") },
-                                onClick = {
-                                    showHelpMenu = false
-                                    showAboutDialog = true
-                                }
-                            )
-                            DropdownMenuItem(
-                                text = { Text("Лицензия") },
-                                onClick = {
-                                    showHelpMenu = false
-                                    showLicenseDialog = true
-                                }
-                            )
-                        }
-                    }
-                }
-            }
+    // === БЛОК 6: КОМПАКТНАЯ ШАПКА СТАНКА И НИЖНЯЯ НАВИГАЦИОННАЯ ПАНЕЛЬ ===
+    val scrollState = rememberScrollState()
+    val scrollEnabled = zoomScale <= 1.05f && selectedIndices.isEmpty() && !boxSelectMode && !hatchTapMode && !contourEngraveMode
 
-            TabRow(selectedTabIndex = selectedTab) {
-                Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("Раскрой") })
-                Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("Редактор .LST") })
-                Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text("Конструктор") })
-                Tab(selected = selectedTab == 3, onClick = { selectedTab = 3 }, text = { Text("Код .LST") })
-            }
-
-            if (selectedTab == 1) {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+    Scaffold(
+        containerColor = MaterialTheme.colorScheme.background,
+        topBar = {
+            Surface(color = Color(0xFF111827), shadowElevation = 4.dp) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .statusBarsPadding()
+                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Surface(color = Color(0xFF38BDF8), shape = RoundedCornerShape(6.dp)) {
+                                Text(
+                                    text = "YVS TLN",
+                                    color = Color(0xFF090D16),
+                                    fontWeight = FontWeight.ExtraBold,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                            Text(
+                                text = "TruLaser 3030",
+                                color = Color(0xFFF8FAFC),
+                                fontWeight = FontWeight.Bold,
+                                style = MaterialTheme.typography.titleSmall
+                            )
+                        }
                         Text(
-                            text = loadedLstFileName?.let { "Открыт файл: $it" } ?: "Откройте готовый файл .LST со станка / TruTops",
-                            style = MaterialTheme.typography.labelMedium
-                        )
-                        Button(onClick = { lstOpener.launch("*/*") }, modifier = Modifier.fillMaxWidth()) {
-                            Text("Открыть готовый .LST")
-                        }
-                    }
-                }
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                MetalType.entries.forEach { metal ->
-                    FilterChip(
-                        selected = selectedMetal == metal,
-                        onClick = {
-                            selectedMetal = metal
-                            if (metal == MetalType.STAINLESS && parseNum(thickness, 2.0) > 12.7) thickness = "2.0"
-                        },
-                        label = { Text(metal.displayName) },
-                        modifier = Modifier.weight(1f)
-                    )
-                }
-            }
-
-            val availableThicknesses = when (selectedMetal) {
-                MetalType.STAINLESS -> listOf("0.8", "1.0", "1.2", "1.3", "1.5", "2.0", "2.5", "3.0", "3.5", "4.0", "4.5", "5.0", "6.0", "8.0", "10.0", "12.0", "12.7")
-                MetalType.BLACK_STEEL -> listOf("0.8", "1.0", "1.3", "1.5", "2.0", "2.5", "3.0", "3.5", "4.0", "4.5", "5.0", "6.0", "8.0", "10.0", "12.0", "12.7", "15.0", "16.0", "19.0", "20.0")
-            }
-
-            ExposedDropdownMenuBox(
-                expanded = thicknessMenuExpanded,
-                onExpandedChange = { thicknessMenuExpanded = !thicknessMenuExpanded },
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                OutlinedTextField(
-                    value = "$thickness мм",
-                    onValueChange = {},
-                    readOnly = true,
-                    label = { Text("Толщина металла") },
-                    trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = thicknessMenuExpanded) },
-                    modifier = Modifier.menuAnchor().fillMaxWidth()
-                )
-                ExposedDropdownMenu(expanded = thicknessMenuExpanded, onDismissRequest = { thicknessMenuExpanded = false }) {
-                    availableThicknesses.forEach { thickItem ->
-                        DropdownMenuItem(
-                            text = { Text("$thickItem мм") },
-                            onClick = { thickness = thickItem; thicknessMenuExpanded = false }
+                            text = "${selectedMetal.dinNumber} • ${thickness} мм • ${sheetW}×${sheetH}",
+                            color = Color(0xFF38BDF8),
+                            style = MaterialTheme.typography.labelSmall
                         )
                     }
-                }
-            }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                ExposedDropdownMenuBox(
-                    expanded = alignMenuExpanded,
-                    onExpandedChange = { alignMenuExpanded = !alignMenuExpanded },
-                    modifier = Modifier.weight(1f)
-                ) {
-                    OutlinedTextField(
-                        value = nestAlignment.label,
-                        onValueChange = {},
-                        readOnly = true,
-                        label = { Text("Прижатие") },
-                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = alignMenuExpanded) },
-                        modifier = Modifier.menuAnchor().fillMaxWidth()
-                    )
-                    ExposedDropdownMenu(expanded = alignMenuExpanded, onDismissRequest = { alignMenuExpanded = false }) {
-                        NestAlignment.entries.forEach { al ->
-                            DropdownMenuItem(
-                                text = { Text(al.label) },
-                                onClick = { nestAlignment = al; alignMenuExpanded = false }
-                            )
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        if (selectedTab <= 1) {
+                            FilledTonalButton(
+                                onClick = { undoAction() },
+                                enabled = undoStack.isNotEmpty(),
+                                contentPadding = PaddingValues(horizontal = 8.dp),
+                                modifier = Modifier.height(34.dp)
+                            ) { Text("↶") }
+                            FilledTonalButton(
+                                onClick = { redoAction() },
+                                enabled = redoStack.isNotEmpty(),
+                                contentPadding = PaddingValues(horizontal = 8.dp),
+                                modifier = Modifier.height(34.dp)
+                            ) { Text("↷") }
                         }
-                    }
-                }
 
-                ExposedDropdownMenuBox(
-                    expanded = orientMenuExpanded,
-                    onExpandedChange = { orientMenuExpanded = !orientMenuExpanded },
-                    modifier = Modifier.weight(1f)
-                ) {
-                    OutlinedTextField(
-                        value = nestOrientation.label,
-                        onValueChange = {},
-                        readOnly = true,
-                        label = { Text("Ориентация") },
-                        trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(expanded = orientMenuExpanded) },
-                        modifier = Modifier.menuAnchor().fillMaxWidth()
-                    )
-                    ExposedDropdownMenu(expanded = orientMenuExpanded, onDismissRequest = { orientMenuExpanded = false }) {
-                        NestOrientation.entries.forEach { or ->
-                            DropdownMenuItem(
-                                text = { Text(or.label) },
-                                onClick = { nestOrientation = or; orientMenuExpanded = false }
-                            )
-                        }
-                    }
-                }
-            }
-
-            Text(
-                text = String.format(Locale.US, "Технология: %s | Ширина реза: %.3f мм", currentCfg.getTrumpfTechTable(), currentCfg.getKerfWidthMm()),
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.primary
-            )
-            // === БЛОК 7: НАСТРОЙКИ ТЕХНОЛОГИИ, ГАБАРИТЫ ЛИСТА И РАЗДЕЛЕНИЕ РЕШЁТКИ ===
-            OutlinedButton(onClick = { showTechSettings = !showTechSettings }, modifier = Modifier.fillMaxWidth()) {
-                Text(if (showTechSettings) "▲ Скрыть настройки технологии и раскроя" else "▼ Настройки технологии, загрузки и раскроя")
-            }
-
-            if (showTechSettings) {
-                Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                            Text("Автоповорот деталей для экономии места", modifier = Modifier.weight(1f))
-                            Switch(checked = autoRotateEconomy, onCheckedChange = { autoRotateEconomy = it })
-                        }
-                        Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                            Text("Укладка мелких деталей в окна/отходы", modifier = Modifier.weight(1f))
-                            Switch(checked = nestInScrapWindows, onCheckedChange = { nestInScrapWindows = it })
-                        }
-                        Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                            Text("Корректировка траектории (TC_LASERCORR)", modifier = Modifier.weight(1f))
-                            Switch(checked = kerfCorrection, onCheckedChange = { kerfCorrection = it })
-                        }
-                        Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                            Text("Выпаривание плёнки (ABDAMPFEN 400)", modifier = Modifier.weight(1f))
-                            Switch(checked = filmEvaporation, onCheckedChange = { filmEvaporation = it })
-                        }
-                        Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                            Text("Скоростной режим (SprintLine 110)", modifier = Modifier.weight(1f))
-                            Switch(checked = sprintLineCut, onCheckedChange = { sprintLineCut = it })
-                        }
-                        Text("Режим жёлтых контуров и штриховки:", style = MaterialTheme.typography.labelMedium)
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            MarkingMode.entries.forEach { mMode ->
-                                FilterChip(
-                                    selected = markingMode == mMode,
-                                    onClick = { markingMode = mMode },
-                                    label = { Text(mMode.label, maxLines = 1) },
-                                    modifier = Modifier.weight(1f)
+                        Box {
+                            OutlinedButton(
+                                onClick = { showHelpMenu = true },
+                                shape = CircleShape,
+                                border = BorderStroke(1.dp, Color(0xFF38BDF8)),
+                                contentPadding = PaddingValues(0.dp),
+                                modifier = Modifier.size(34.dp)
+                            ) {
+                                Text("?", fontWeight = FontWeight.Bold, color = Color(0xFF38BDF8), style = MaterialTheme.typography.labelLarge)
+                            }
+                            DropdownMenu(expanded = showHelpMenu, onDismissRequest = { showHelpMenu = false }) {
+                                DropdownMenuItem(
+                                    text = { Text("О программе") },
+                                    onClick = { showHelpMenu = false; showAboutDialog = true }
+                                )
+                                DropdownMenuItem(
+                                    text = { Text("Лицензия") },
+                                    onClick = { showHelpMenu = false; showLicenseDialog = true }
                                 )
                             }
                         }
-                        Text("Вид загрузки листа (BEGIN_SHEET_LOAD_DATA):", style = MaterialTheme.typography.labelMedium)
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            SheetLoadType.entries.forEach { lt ->
-                                FilterChip(selected = loadType == lt, onClick = { loadType = lt }, label = { Text(lt.label, maxLines = 1) }, modifier = Modifier.weight(1f))
-                            }
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            PierceMode.entries.forEach { mode ->
-                                FilterChip(selected = pierceMode == mode, onClick = { pierceMode = mode }, label = { Text(mode.label, maxLines = 1) }, modifier = Modifier.weight(1f))
-                            }
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            OutlinedTextField(value = outerLeadIn, onValueChange = { outerLeadIn = it }, label = { Text("Наруж. (мм)") }, modifier = Modifier.weight(1f))
-                            OutlinedTextField(value = holeLeadIn, onValueChange = { holeLeadIn = it }, label = { Text("Отверст. (мм)") }, modifier = Modifier.weight(1f))
-                        }
-                        Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                            Text("Дуговая врезка", modifier = Modifier.weight(1f))
-                            Switch(checked = arcLeadIn, onCheckedChange = { arcLeadIn = it })
-                        }
-                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            TransitionMode.entries.forEach { tMode ->
-                                FilterChip(selected = transitionMode == tMode, onClick = { transitionMode = tMode }, label = { Text(tMode.label, maxLines = 1) }, modifier = Modifier.weight(1f))
-                            }
-                        }
-                        OutlinedTextField(value = posLevel, onValueChange = { posLevel = it }, label = { Text("Высота подъема головы TC_POS_LEVEL (мм)") }, modifier = Modifier.fillMaxWidth())
-                        Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                            Text("Микроперемычки (MIJO-1)", modifier = Modifier.weight(1f))
-                            Switch(checked = useMicrojoints, onCheckedChange = { useMicrojoints = it })
-                        }
-                        Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                            Text("Предварительный прожиг (TC_PCS_PIERCE)", modifier = Modifier.weight(1f))
-                            Switch(checked = prePierceAll, onCheckedChange = { prePierceAll = it })
-                        }
-                        Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                            Text("Обмер листа по упорам (BLECHLAGE)", modifier = Modifier.weight(1f))
-                            Switch(checked = sheetMeasure, onCheckedChange = { sheetMeasure = it })
-                        }
-                        Row(horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically, modifier = Modifier.fillMaxWidth()) {
-                            Text("Автозагрузка листа (TC_SHEET_LOAD)", modifier = Modifier.weight(1f))
-                            Switch(checked = autoLoadSheet, onCheckedChange = { autoLoadSheet = it })
-                        }
                     }
                 }
             }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(value = sheetW, onValueChange = { sheetW = it }, label = { Text("Лист X (мм)") }, modifier = Modifier.weight(1f))
-                OutlinedTextField(value = sheetH, onValueChange = { sheetH = it }, label = { Text("Лист Y (мм)") }, modifier = Modifier.weight(1f))
-            }
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                OutlinedTextField(value = edgeMargin, onValueChange = { edgeMargin = it }, label = { Text("Отступ край (мм)") }, modifier = Modifier.weight(1f))
-                OutlinedTextField(value = partSpacing, onValueChange = { partSpacing = it }, label = { Text("Между дет. (мм)") }, modifier = Modifier.weight(1f))
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                OutlinedTextField(
-                    value = gridStepMm,
-                    onValueChange = { gridStepMm = it },
-                    label = { Text("Шаг решётки (мм)") },
-                    singleLine = true,
-                    modifier = Modifier.weight(0.9f)
-                )
-                FilledTonalButton(
-                    onClick = {
-                        val step = parseNum(gridStepMm, 500.0).coerceAtLeast(100.0)
-                        applyPlacedPartsWithHistory(NesterEngine.generateGridCuts(placedParts, currentCfg, step))
-                        Toast.makeText(context, "Решётка разделена на части", Toast.LENGTH_SHORT).show()
-                    },
-                    enabled = placedParts.any { !it.isGridCut },
-                    contentPadding = PaddingValues(horizontal = 8.dp),
-                    modifier = Modifier.weight(1.1f)
-                ) { Text("Разделить решётку", maxLines = 1) }
-
-                if (placedParts.any { it.isGridCut }) {
-                    TextButton(
-                        onClick = { applyPlacedPartsWithHistory(placedParts.filter { !it.isGridCut }) },
-                        contentPadding = PaddingValues(horizontal = 6.dp)
-                    ) { Text("Убрать резы") }
+        },
+        bottomBar = {
+            NavigationBar(
+                containerColor = Color(0xFF111827),
+                tonalElevation = 8.dp
+            ) {
+                val tabs = listOf("Раскрой", "Редактор", "Конструктор", "Код .LST")
+                val badges = listOf("CAD", "LST", "2D", "NC")
+                tabs.forEachIndexed { idx, label ->
+                    NavigationBarItem(
+                        selected = selectedTab == idx,
+                        onClick = { selectedTab = idx },
+                        icon = {
+                            Text(
+                                text = badges[idx],
+                                fontWeight = FontWeight.ExtraBold,
+                                style = MaterialTheme.typography.labelSmall
+                            )
+                        },
+                        label = { Text(label, maxLines = 1, style = MaterialTheme.typography.labelSmall) },
+                        colors = NavigationBarItemDefaults.colors(
+                            selectedIconColor = Color(0xFF090D16),
+                            selectedTextColor = Color(0xFF38BDF8),
+                            indicatorColor = Color(0xFF38BDF8),
+                            unselectedIconColor = Color(0xFF94A3B8),
+                            unselectedTextColor = Color(0xFF94A3B8)
+                        )
+                    )
                 }
             }
+        }
+    ) { innerPadding ->
+        Column(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(innerPadding)
+                .padding(horizontal = 10.dp, vertical = 6.dp)
+                .verticalScroll(scrollState, enabled = scrollEnabled),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            if (selectedTab <= 1) {
 
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                Button(onClick = { cadPicker.launch("*/*") }, contentPadding = PaddingValues(horizontal = 6.dp), modifier = Modifier.weight(1f)) {
-                    Text("+ Чертёж (DXF/DWG/CDR)", maxLines = 1)
-                }
-                Button(onClick = { selectedTab = 2 }, contentPadding = PaddingValues(horizontal = 6.dp), modifier = Modifier.weight(1f)) {
-                    Text("+ Конструктор", maxLines = 1)
-                }
-                OutlinedButton(
-                    onClick = {
-                        activeNestParts = emptyList()
-                        applyPlacedPartsWithHistory(emptyList())
-                        unplacedPartsCount = 0
-                        selectedIndices = emptySet()
-                        loadedLstFileName = null; zoomScale = 1f; panOffset = Offset.Zero
-                    },
-                    contentPadding = PaddingValues(horizontal = 6.dp)
-                ) { Text("Очистить лист", maxLines = 1) }
-            }
-            // === БЛОК 8: БИБЛИОТЕКА ДЕТАЛЕЙ И ВЫГРУЗКА .LST ===
-            if (libraryParts.isNotEmpty()) {
-                Card(
-                    modifier = Modifier.fillMaxWidth(),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)
-                ) {
-                    Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically
+                // === БЛОК 7: ИМПОРТ ЧЕРТЕЖЕЙ И СВОРАЧИВАЕМЫЕ ПАРАМЕТРЫ ЛИСТА И МЕТАЛЛА ===
+                if (selectedTab == 0) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { cadPicker.launch("*/*") },
+                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF38BDF8), contentColor = Color(0xFF090D16))
                         ) {
-                            Text("Библиотека деталей (${libraryParts.size} шт.):", style = MaterialTheme.typography.labelMedium)
-                            TextButton(
+                            Text("+ DXF / DWG / CDR / SVG", maxLines = 1, fontWeight = FontWeight.Bold)
+                        }
+                        if (libraryParts.isNotEmpty()) {
+                            OutlinedButton(
                                 onClick = {
                                     libraryParts = emptyList()
                                     libraryQtyInputs = emptyMap()
                                     librarySpacingInputs = emptyMap()
+                                    activeNestParts = emptyList()
+                                    placedParts = emptyList()
+                                    selectedIndices = emptySet()
+                                    undoStack = emptyList(); redoStack = emptyList()
                                 },
-                                contentPadding = PaddingValues(horizontal = 6.dp)
-                            ) {
-                                Text("Удалить все", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
-                            }
+                                border = BorderStroke(1.dp, Color(0xFF475569))
+                            ) { Text("Очистить", maxLines = 1) }
+                        }
+                    }
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = { lstOpener.launch("*/*") },
+                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF38BDF8), contentColor = Color(0xFF090D16))
+                        ) {
+                            Text("Открыть программу .LST", maxLines = 1, fontWeight = FontWeight.Bold)
+                        }
+                        if (placedParts.isNotEmpty()) {
+                            OutlinedButton(
+                                onClick = {
+                                    placedParts = emptyList()
+                                    activeNestParts = emptyList()
+                                    selectedIndices = emptySet()
+                                    loadedLstFileName = null
+                                    undoStack = emptyList(); redoStack = emptyList()
+                                },
+                                border = BorderStroke(1.dp, Color(0xFF475569))
+                            ) { Text("Сбросить", maxLines = 1) }
+                        }
+                    }
+                    loadedLstFileName?.let { fname ->
+                        Text("Активный .LST: $fname", style = MaterialTheme.typography.labelSmall, color = Color(0xFF10B981))
+                    }
+                }
+
+                Card(
+                    modifier = Modifier.fillMaxWidth(),
+                    border = BorderStroke(1.dp, Color(0xFF334155)),
+                    colors = CardDefaults.cardColors(containerColor = Color(0xFF162032))
+                ) {
+                    Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { isSheetConfigExpanded = !isSheetConfigExpanded },
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Лист и режимы резки (${sheetW}×${sheetH} • ${thickness} мм)",
+                                style = MaterialTheme.typography.labelLarge,
+                                fontWeight = FontWeight.Bold,
+                                color = Color(0xFFF8FAFC)
+                            )
+                            Text(
+                                text = if (isSheetConfigExpanded) "▲ Свернуть" else "▼ Развернуть",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = Color(0xFF38BDF8)
+                            )
                         }
 
-                        libraryParts.forEachIndexed { idx, libPart ->
-                            val qtyStr = libraryQtyInputs[idx] ?: "1"
-                            val spcStr = librarySpacingInputs[idx] ?: partSpacing
-                            val holesCnt = libPart.contours.count { it.isHole && !it.isEngraving }
-                            Card(modifier = Modifier.fillMaxWidth()) {
-                                Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                                    ) {
-                                        PartPreviewThumb(part = libPart, modifier = Modifier.size(56.dp))
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(libPart.name, style = MaterialTheme.typography.labelLarge, maxLines = 1)
-                                            Text(
-                                                text = String.format(Locale.US, "Размер: %.1f × %.1f мм | Отв.: %d", libPart.width, libPart.height, holesCnt),
-                                                style = MaterialTheme.typography.bodySmall
-                                            )
-                                        }
-                                        IconButton(
-                                            onClick = {
-                                                libraryParts = libraryParts.toMutableList().apply { removeAt(idx) }
-                                                val newQ = mutableMapOf<Int, String>(); val newS = mutableMapOf<Int, String>()
-                                                libraryParts.indices.forEach { ni ->
-                                                    val oi = if (ni < idx) ni else ni + 1
-                                                    newQ[ni] = libraryQtyInputs[oi] ?: "1"; newS[ni] = librarySpacingInputs[oi] ?: partSpacing
-                                                }
-                                                libraryQtyInputs = newQ; librarySpacingInputs = newS
-                                            },
-                                            modifier = Modifier.size(32.dp)
-                                        ) { Text("✕") }
+                        if (isSheetConfigExpanded) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                OutlinedTextField(value = sheetW, onValueChange = { sheetW = it }, label = { Text("Длина X") }, modifier = Modifier.weight(1f), singleLine = true)
+                                OutlinedTextField(value = sheetH, onValueChange = { sheetH = it }, label = { Text("Ширина Y") }, modifier = Modifier.weight(1f), singleLine = true)
+                                OutlinedTextField(value = thickness, onValueChange = { thickness = it }, label = { Text("Толщ. мм") }, modifier = Modifier.weight(1f), singleLine = true)
+                            }
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                OutlinedTextField(value = partSpacing, onValueChange = { partSpacing = it }, label = { Text("Между дет. мм") }, modifier = Modifier.weight(1f), singleLine = true)
+                                OutlinedTextField(value = edgeMargin, onValueChange = { edgeMargin = it }, label = { Text("Отступ края мм") }, modifier = Modifier.weight(1f), singleLine = true)
+                            }
+
+                            var metalMenuExpanded by remember { mutableStateOf(false) }
+                            Box {
+                                OutlinedButton(
+                                    onClick = { metalMenuExpanded = true },
+                                    modifier = Modifier.fillMaxWidth(),
+                                    border = BorderStroke(1.dp, Color(0xFF475569))
+                                ) {
+                                    Text("Материал: ${selectedMetal.displayName} (DIN ${selectedMetal.dinNumber})", maxLines = 1)
+                                }
+                                DropdownMenu(expanded = metalMenuExpanded, onDismissRequest = { metalMenuExpanded = false }) {
+                                    MetalType.entries.forEach { metal ->
+                                        DropdownMenuItem(
+                                            text = { Text("${metal.displayName} (DIN ${metal.dinNumber})") },
+                                            onClick = { selectedMetal = metal; metalMenuExpanded = false }
+                                        )
                                     }
+                                }
+                            }
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                var alignExpanded by remember { mutableStateOf(false) }
+                                Box(modifier = Modifier.weight(1f)) {
+                                    OutlinedButton(onClick = { alignExpanded = true }, modifier = Modifier.fillMaxWidth(), border = BorderStroke(1.dp, Color(0xFF475569))) {
+                                        Text(selectedAlignment.displayName, maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                    DropdownMenu(expanded = alignExpanded, onDismissRequest = { alignExpanded = false }) {
+                                        NestAlignment.entries.forEach { al ->
+                                            DropdownMenuItem(text = { Text(al.displayName) }, onClick = { selectedAlignment = al; alignExpanded = false })
+                                        }
+                                    }
+                                }
+
+                                var orientExpanded by remember { mutableStateOf(false) }
+                                Box(modifier = Modifier.weight(1f)) {
+                                    OutlinedButton(onClick = { orientExpanded = true }, modifier = Modifier.fillMaxWidth(), border = BorderStroke(1.dp, Color(0xFF475569))) {
+                                        Text(selectedOrientation.displayName, maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                                    }
+                                    DropdownMenu(expanded = orientExpanded, onDismissRequest = { orientExpanded = false }) {
+                                        NestOrientation.entries.forEach { or ->
+                                            DropdownMenuItem(text = { Text(or.displayName) }, onClick = { selectedOrientation = or; orientExpanded = false })
+                                        }
+                                    }
+                                }
+                            }
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                FilterChip(
+                                    selected = autoRotateForEconomy,
+                                    onClick = { autoRotateForEconomy = !autoRotateForEconomy },
+                                    label = { Text("Авто (экономия)", maxLines = 1, style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                                FilterChip(
+                                    selected = nestInScrapWindows,
+                                    onClick = { nestInScrapWindows = !nestInScrapWindows },
+                                    label = { Text("В карманы и окна", maxLines = 1, style = MaterialTheme.typography.labelSmall) },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+
+                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                                OutlinedTextField(value = outerLeadIn, onValueChange = { outerLeadIn = it }, label = { Text("Врез нар.") }, modifier = Modifier.weight(1f), singleLine = true)
+                                OutlinedTextField(value = outerLeadOut, onValueChange = { outerLeadOut = it }, label = { Text("Вых нар.") }, modifier = Modifier.weight(1f), singleLine = true)
+                                OutlinedTextField(value = holeLeadIn, onValueChange = { holeLeadIn = it }, label = { Text("Врез отв.") }, modifier = Modifier.weight(1f), singleLine = true)
+                                OutlinedTextField(value = holeLeadOut, onValueChange = { holeLeadOut = it }, label = { Text("Вых отв.") }, modifier = Modifier.weight(1f), singleLine = true)
+                            }
+                        }
+                    }
+                }
+
+                // === БЛОК 8: БИБЛИОТЕКА ДЕТАЛЕЙ И РАСКЛАДКА НА ЛИСТ ===
+                if (selectedTab == 0 && libraryParts.isNotEmpty()) {
+                    Card(
+                        modifier = Modifier.fillMaxWidth(),
+                        border = BorderStroke(1.dp, Color(0xFF334155)),
+                        colors = CardDefaults.cardColors(containerColor = Color(0xFF162032))
+                    ) {
+                        Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text("Библиотека деталей (${libraryParts.size})", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold)
+                                Button(
+                                    onClick = {
+                                        val list = libraryParts.mapIndexedNotNull { idx, p ->
+                                            val q = libraryQtyInputs[idx]?.toIntOrNull() ?: 0
+                                            if (q > 0) p.copy(quantity = q) else null
+                                        }
+                                        activeNestParts = list
+                                    },
+                                    contentPadding = PaddingValues(horizontal = 10.dp),
+                                    colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981), contentColor = Color(0xFF090D16))
+                                ) { Text("Разложить все", fontWeight = FontWeight.Bold, style = MaterialTheme.typography.labelSmall) }
+                            }
+
+                            libraryParts.forEachIndexed { idx, part ->
+                                val qVal = libraryQtyInputs[idx] ?: "1"
+                                val holesCount = part.contours.count { it.isHole }
+                                Surface(
+                                    color = Color(0xFF0F172A),
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(1.dp, Color(0xFF1E293B))
+                                ) {
                                     Row(
-                                        modifier = Modifier.fillMaxWidth(),
+                                        modifier = Modifier.fillMaxWidth().padding(8.dp),
                                         verticalAlignment = Alignment.CenterVertically,
                                         horizontalArrangement = Arrangement.spacedBy(6.dp)
                                     ) {
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(part.name, fontWeight = FontWeight.SemiBold, style = MaterialTheme.typography.labelMedium, color = Color(0xFFF8FAFC))
+                                            Text(
+                                                text = String.format(Locale.US, "%.1f × %.1f мм • Отв.: %d", part.width, part.height, holesCount),
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = Color(0xFF94A3B8)
+                                            )
+                                        }
                                         OutlinedTextField(
-                                            value = qtyStr,
+                                            value = qVal,
                                             onValueChange = { libraryQtyInputs = libraryQtyInputs + (idx to it) },
                                             label = { Text("Кол-во") },
                                             singleLine = true,
-                                            modifier = Modifier.weight(0.9f)
+                                            modifier = Modifier.width(76.dp)
                                         )
-                                        OutlinedTextField(
-                                            value = spcStr,
-                                            onValueChange = { librarySpacingInputs = librarySpacingInputs + (idx to it) },
-                                            label = { Text("Отступ (мм)") },
-                                            singleLine = true,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        Button(
+                                        FilledTonalButton(
                                             onClick = {
-                                                val q = qtyStr.toIntOrNull()?.coerceAtLeast(1) ?: 1
-                                                if (spcStr.isNotBlank()) partSpacing = spcStr
-                                                if (selectedTab == 1 && placedParts.isNotEmpty()) {
-                                                    val res = NesterEngine.nestWithStats(listOf(libPart.copy(quantity = q)), buildConfig())
-                                                    applyPlacedPartsWithHistory(placedParts + res.placedParts)
-                                                    unplacedPartsCount += res.unplacedCount
-                                                } else {
-                                                    val existingIdx = activeNestParts.indexOfFirst { it.name == libPart.name }
-                                                    activeNestParts = if (existingIdx != -1) {
-                                                        activeNestParts.toMutableList().apply {
-                                                            this[existingIdx] = this[existingIdx].copy(quantity = this[existingIdx].quantity + q)
-                                                        }
-                                                    } else activeNestParts + libPart.copy(quantity = q)
-                                                }
-                                                zoomScale = 1f; panOffset = Offset.Zero
+                                                val q = qVal.toIntOrNull()?.coerceAtLeast(1) ?: 1
+                                                val existing = activeNestParts.filter { it.name != part.name }
+                                                activeNestParts = existing + part.copy(quantity = q)
                                             },
-                                            contentPadding = PaddingValues(horizontal = 10.dp),
-                                            modifier = Modifier.weight(1.1f)
-                                        ) { Text("+ На лист", maxLines = 1) }
+                                            contentPadding = PaddingValues(horizontal = 8.dp)
+                                        ) { Text("На лист", style = MaterialTheme.typography.labelSmall) }
+                                        IconButton(
+                                            onClick = {
+                                                val updatedLib = libraryParts.filterIndexed { i, _ -> i != idx }
+                                                libraryParts = updatedLib
+                                                activeNestParts = activeNestParts.filter { it.name != part.name }
+                                                applyPlacedPartsWithHistory(placedParts.filter { it.part.name != part.name })
+                                            },
+                                            modifier = Modifier.size(32.dp)
+                                        ) { Text("✕", color = MaterialTheme.colorScheme.error) }
                                     }
                                 }
                             }
                         }
                     }
                 }
-            }
-            Button(
-                onClick = {
-                    val baseName = loadedLstFileName?.substringBeforeLast(".")
-                        ?: "${placedParts.firstOrNull { !it.isGridCut }?.part?.name ?: "nest"}_${currentCfg.getTrumpfTechTable().take(5)}"
-                    lstSaver.launch("$baseName.lst")
-                },
-                enabled = placedParts.isNotEmpty() && !isNestingRunning,
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                val placedReal = placedParts.count { !it.isGridCut }
-                Text(if (isNestingRunning) "Выполняется раскладка..." else "Выгрузить .LST ($placedReal дет. на листе)")
-            }
-
-      // === БЛОК 9: СЧЁТЧИК ВМЕСТИМОСТИ, ХОЛСТ РАСКРОЯ И КАРТОЧКА СТАТИСТИКИ ===
-            val placedRealCount = placedParts.count { !it.isGridCut }
-            if (placedRealCount > 0 || unplacedPartsCount > 0) {
-                Text(
-                    text = "Вместилось в лист: $placedRealCount дет. | Не вместилось: $unplacedPartsCount дет.",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = if (unplacedPartsCount > 0) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.primary
-                )
-            }
-
-            NestCanvasBox(
-                modifier = Modifier.fillMaxWidth().height(290.dp),
-                showExpandButton = true,
-                sW = sW, sH = sH, currentCfg = currentCfg,
-                placedParts = placedParts, onPlacedPartsChange = ::applyPlacedPartsWithHistory,
-                selectedIndices = selectedIndices, onSelectedIndicesChange = { selectedIndices = it },
-                multiSelectTapMode = multiSelectTapMode, onMultiSelectTapModeChange = { multiSelectTapMode = it },
-                boxSelectMode = boxSelectMode, onBoxSelectModeChange = { boxSelectMode = it },
-                hatchTapMode = hatchTapMode, onHatchTapModeChange = { hatchTapMode = it },
-                contourEngraveMode = contourEngraveMode, onContourEngraveModeChange = { contourEngraveMode = it },
-                showLeadIns = showLeadIns, onShowLeadInsChange = { showLeadIns = it },
-                showCutPath = showCutPath, onShowCutPathChange = { showCutPath = it },
-                zoomScale = zoomScale, onZoomScaleChange = { zoomScale = it },
-                panOffset = panOffset, onPanOffsetChange = { panOffset = it },
-                onOpenFullScreen = { isFullScreenCanvas = true },
-                onOpenSnapDialog = { showSnapDistanceDialog = true },
-                onDuplicateSelected = ::duplicateSelectedParts,
-                onRequestDeletePart = { deleteTargetPartIndex = it; showDeleteChoiceDialog = true }
-            )
-
-            SelectedPartControls(
-                placedParts = placedParts, selectedIndices = selectedIndices,
-                onPlacedPartsChange = ::applyPlacedPartsWithHistory, onSelectedIndicesChange = { selectedIndices = it },
-                onToggleMirror = ::toggleMirrorPart,
-                onDuplicateSelected = ::duplicateSelectedParts,
-                onMoveCutOrder = ::movePartCutOrder,
-                onOpenSnapDialog = { showSnapDistanceDialog = true },
-                onRequestDeletePart = { deleteTargetPartIndex = it; showDeleteChoiceDialog = true }
-            )
-            if (placedParts.isNotEmpty()) {
-                OutlinedButton(onClick = { showPlacedList = !showPlacedList }, modifier = Modifier.fillMaxWidth()) {
-                    Text(if (showPlacedList) "▲ Скрыть список деталей на листе" else "▼ Детали на листе ($placedRealCount шт.)")
-                }
-                if (showPlacedList) {
-                    Card(modifier = Modifier.fillMaxWidth()) {
-                        Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            placedParts.forEachIndexed { idx, p ->
-                                if (!p.isGridCut) {
-                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                        Text(
-                                            text = String.format(Locale.US, "#%d %s (X:%.0f, Y:%.0f, %.0f°)", idx + 1, p.part.name, p.x, p.y, p.rotationAngle),
-                                            style = MaterialTheme.typography.bodySmall,
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                        TextButton(
-                                            onClick = { deleteTargetPartIndex = idx; showDeleteChoiceDialog = true },
-                                            contentPadding = PaddingValues(horizontal = 6.dp)
-                                        ) {
-                                            Text("Удалить ✕", color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.labelSmall)
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                // === БЛОК 9: РАБОЧИЙ ХОЛСТ РАСКРОЯ, ПАНЕЛЬ ДЕТАЛИ И СОХРАНЕНИЕ .LST ===
+                if (isNesting) {
+                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color(0xFF38BDF8))
+                        Text("Выполняется фигурная раскладка...", style = MaterialTheme.typography.labelSmall, color = Color(0xFF38BDF8))
                     }
                 }
 
-                val stats = CuttingCalculator.calculate(currentCfg, placedParts)
-                val mins = stats.estimatedMinutes.toInt()
-                val secs = ((stats.estimatedMinutes - mins) * 60).toInt()
-                Card(modifier = Modifier.fillMaxWidth(), colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant)) {
-                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text("Расчет раскроя (${currentCfg.metalType.materialCode}, ${currentCfg.thickness} мм)", style = MaterialTheme.typography.titleSmall)
-                        Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                            Text("Вес целого листа:", style = MaterialTheme.typography.bodySmall)
-                            Text(String.format(Locale.US, "%.2f кг", stats.sheetWeightKg), style = MaterialTheme.typography.bodySmall)
-                        }
-                        Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                            Text("Чистый вес деталей:", style = MaterialTheme.typography.bodySmall)
-                            Text(String.format(Locale.US, "%.2f кг (КИМ: %.1f%%)", stats.partsWeightKg, stats.utilizationPercent), style = MaterialTheme.typography.bodySmall)
-                        }
-                        Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                            Text("Остаток / отходы:", style = MaterialTheme.typography.bodySmall)
-                            Text(String.format(Locale.US, "%.2f кг", stats.scrapWeightKg), style = MaterialTheme.typography.bodySmall)
-                        }
-                        HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp))
-                        Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                            Text("Длина реза / врезок:", style = MaterialTheme.typography.bodySmall)
-                            Text(String.format(Locale.US, "%.2f м / %d шт.", stats.totalCutLengthM, stats.totalPierces), style = MaterialTheme.typography.bodySmall)
-                        }
-                        Row(horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                            Text("Расчетное время резки:", style = MaterialTheme.typography.bodyMedium)
-                            Text("~ $mins мин $secs сек", style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.primary)
-                        }
-                    }
-                }
-            }
-        }
-    }
-
-    // === БЛОК 10: ДИАЛОГИ (О ПРОГРАММЕ, ЛИЦЕНЗИЯ, МАГНИТ И УДАЛЕНИЕ) ===
-    if (showAboutDialog) {
-        AlertDialog(
-            onDismissRequest = { showAboutDialog = false },
-            title = { Text("О программе") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("YVS Trumpf Laser Nester (YVS TLN)", fontWeight = FontWeight.Bold)
-                    Text("Версия программы: $appVersionName", style = MaterialTheme.typography.bodyMedium)
-                    Text("Назначение: раскрой листового металла и генерация управляющих программ .LST для станков TRUMPF TruLaser 3030.", style = MaterialTheme.typography.bodySmall)
-                    HorizontalDivider()
-                    Text("Разработчик: YV Code Logic Lab", fontWeight = FontWeight.Medium)
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("Контакты: ", style = MaterialTheme.typography.bodyMedium)
+                if (unplacedPartsCount > 0) {
+                    Surface(color = Color(0x33EF4444), shape = RoundedCornerShape(8.dp), border = BorderStroke(1.dp, Color(0xFFEF4444))) {
                         Text(
-                            text = "wipperbar@gmail.com",
-                            color = MaterialTheme.colorScheme.primary,
-                            textDecoration = TextDecoration.Underline,
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.clickable {
-                                val mailIntent = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:wipperbar@gmail.com"))
-                                runCatching { context.startActivity(mailIntent) }
-                            }
+                            text = "Внимание: не поместилось на лист — $unplacedPartsCount дет.",
+                            color = Color(0xFFFCA5A5),
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.fillMaxWidth().padding(8.dp)
                         )
                     }
                 }
-            },
-            confirmButton = {
-                TextButton(onClick = { showAboutDialog = false }) { Text("Закрыть") }
-            }
-        )
-    }
 
-    if (showLicenseDialog) {
-        AlertDialog(
-            onDismissRequest = { showLicenseDialog = false },
-            title = { Text("Лицензионное соглашение") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Text("YVS Trumpf Laser Nester (YVS TLN)", fontWeight = FontWeight.Bold)
-                    Text("© YV Code Logic Lab. Все права защищены.", style = MaterialTheme.typography.bodySmall)
-                    Text(
-                        text = "Программное обеспечение предоставляется для подготовки карт раскроя и управляющих программ лазерной резки. Перед запуском обработки на станке оператор обязан проверить технологические режимы, отступы и траектории врезки.",
-                        style = MaterialTheme.typography.bodySmall
-                    )
-                }
-            },
-            confirmButton = {
-                TextButton(onClick = { showLicenseDialog = false }) { Text("Принять") }
-            }
-        )
-    }
+                NestCanvasBox(
+                    modifier = Modifier.fillMaxWidth().height(310.dp),
+                    showExpandButton = true,
+                    sW = sW, sH = sH, currentCfg = currentCfg,
+                    placedParts = placedParts, onPlacedPartsChange = ::applyPlacedPartsWithHistory,
+                    selectedIndices = selectedIndices, onSelectedIndicesChange = { selectedIndices = it },
+                    multiSelectTapMode = multiSelectTapMode, onMultiSelectTapModeChange = { multiSelectTapMode = it },
+                    boxSelectMode = boxSelectMode, onBoxSelectModeChange = { boxSelectMode = it },
+                    hatchTapMode = hatchTapMode, onHatchTapModeChange = { hatchTapMode = it },
+                    contourEngraveMode = contourEngraveMode, onContourEngraveModeChange = { contourEngraveMode = it },
+                    showLeadIns = showLeadIns, onShowLeadInsChange = { showLeadIns = it },
+                    showCutPath = showCutPath, onShowCutPathChange = { showCutPath = it },
+                    zoomScale = zoomScale, onZoomScaleChange = { zoomScale = it },
+                    panOffset = panOffset, onPanOffsetChange = { panOffset = it },
+                    onOpenFullScreen = { isFullScreenCanvas = true },
+                    onOpenSnapDialog = { showSnapDistanceDialog = true },
+                    onDuplicateSelected = ::duplicateSelectedParts,
+                    onRequestDeletePart = { deleteTargetPartIndex = it; showDeleteChoiceDialog = true }
+                )
 
-    if (showSnapDistanceDialog) {
-        var distInput by remember { mutableStateOf(partSpacing) }
-        var snapDir by remember { mutableStateOf("LEFT") }
-        AlertDialog(
-            onDismissRequest = { showSnapDistanceDialog = false },
-            title = { Text("Примагнитить на расстояние") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(
-                        value = distInput,
-                        onValueChange = { distInput = it },
-                        label = { Text("Расстояние (мм)") },
-                        singleLine = true,
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    Text("Направление прижатия:", style = MaterialTheme.typography.labelMedium)
-                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                        listOf("LEFT" to "Влево", "RIGHT" to "Вправо", "DOWN" to "Вниз", "UP" to "Вверх").forEach { (dirKey, dirLabel) ->
-                            FilterChip(
-                                selected = snapDir == dirKey,
-                                onClick = { snapDir = dirKey },
-                                label = { Text(dirLabel, maxLines = 1) },
-                                modifier = Modifier.weight(1f)
+                SelectedPartControls(
+                    placedParts = placedParts, selectedIndices = selectedIndices,
+                    onPlacedPartsChange = ::applyPlacedPartsWithHistory, onSelectedIndicesChange = { selectedIndices = it },
+                    onToggleMirror = ::toggleMirrorPart,
+                    onDuplicateSelected = ::duplicateSelectedParts,
+                    onMoveCutOrder = ::movePartCutOrder,
+                    onOpenSnapDialog = { showSnapDistanceDialog = true },
+                    onRequestDeletePart = { deleteTargetPartIndex = it; showDeleteChoiceDialog = true }
+                )
+
+                if (placedParts.isNotEmpty()) {
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilledTonalButton(
+                            onClick = {
+                                val hasGrid = placedParts.any { it.isGridCut }
+                                if (hasGrid) {
+                                    applyPlacedPartsWithHistory(placedParts.filter { !it.isGridCut })
+                                } else {
+                                    applyPlacedPartsWithHistory(NesterEngine.generateGridCuts(placedParts, currentCfg, 500.0))
+                                }
+                            },
+                            modifier = Modifier.weight(1f)
+                        ) {
+                            Text(
+                                text = if (placedParts.any { it.isGridCut }) "Убрать резы решётки" else "Резы решётки (500 мм)",
+                                maxLines = 1,
+                                style = MaterialTheme.typography.labelSmall
                             )
+                        }
+                        Button(
+                            onClick = {
+                                val baseName = (loadedLstFileName?.substringBeforeLast('.') ?: "TRUMPF3030")
+                                    .replace(Regex("[^A-Za-z0-9_]"), "_")
+                                    .ifEmpty { "TRUMPF3030" }
+                                lstSaver.launch("$baseName.lst")
+                            },
+                            modifier = Modifier.weight(1f),
+                            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981), contentColor = Color(0xFF090D16))
+                        ) {
+                            Text("Сохранить .LST", maxLines = 1, fontWeight = FontWeight.Bold)
                         }
                     }
                 }
-            },
-            confirmButton = {
-                Button(onClick = {
-                    snapSelectedGroupByDistance(parseNum(distInput, 5.0).coerceAtLeast(0.0), snapDir)
-                    showSnapDistanceDialog = false
-                }) { Text("Примагнитить") }
-            },
-            dismissButton = {
-                TextButton(onClick = { showSnapDistanceDialog = false }) { Text("Отмена") }
-            }
-        )
-    }
+                // === БЛОК 10: ТРИ КАРТОЧКИ ПОКАЗАТЕЛЕЙ (КИМ, ВЕС, ВРЕМЯ РЕЗКИ) ===
+                val stats = remember(placedParts, currentCfg) {
+                    TrumpfLstGenerator.calculateStats(currentCfg, placedParts)
+                }
 
-    if (showDeleteChoiceDialog && deleteTargetPartIndex in placedParts.indices) {
-        val targetPart = placedParts[deleteTargetPartIndex]
-        val sameCount = placedParts.count { !it.isGridCut && it.part.name == targetPart.part.name }
-        AlertDialog(
-            onDismissRequest = { showDeleteChoiceDialog = false },
-            title = { Text("Удаление детали") },
-            text = { Text("Деталь «${targetPart.part.name}» (на листе: $sameCount шт.). Выберите действие:") },
-            confirmButton = {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.fillMaxWidth()) {
-                    Button(
-                        onClick = {
-                            applyPlacedPartsWithHistory(placedParts.toMutableList().apply { removeAt(deleteTargetPartIndex) })
-                            selectedIndices = emptySet()
-                            deleteTargetPartIndex = -1
-                            showDeleteChoiceDialog = false
-                        },
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text("Удалить одну") }
-                    if (sameCount > 1) {
-                        Button(
-                            onClick = {
-                                val targetName = targetPart.part.name
-                                applyPlacedPartsWithHistory(placedParts.filter { it.isGridCut || it.part.name != targetName })
-                                selectedIndices = emptySet()
-                                deleteTargetPartIndex = -1
-                                showDeleteChoiceDialog = false
-                            },
-                            colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                            modifier = Modifier.fillMaxWidth()
-                        ) { Text("Удалить все одинаковые ($sameCount шт.)") }
+                if (placedParts.isNotEmpty()) {
+                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Card(
+                            modifier = Modifier.weight(1f),
+                            border = BorderStroke(1.dp, Color(0xFF334155)),
+                            colors = CardDefaults.cardColors(containerColor = Color(0xFF162032))
+                        ) {
+                            Column(modifier = Modifier.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("КИМ листа", style = MaterialTheme.typography.labelSmall, color = Color(0xFF94A3B8))
+                                Text(
+                                    text = String.format(Locale.US, "%.1f%%", stats.utilizationPercent),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color(0xFF10B981)
+                                )
+                                Text("${stats.totalPartsCount} дет.", style = MaterialTheme.typography.labelSmall, color = Color(0xFF64748B))
+                            }
+                        }
+
+                        Card(
+                            modifier = Modifier.weight(1f),
+                            border = BorderStroke(1.dp, Color(0xFF334155)),
+                            colors = CardDefaults.cardColors(containerColor = Color(0xFF162032))
+                        ) {
+                            Column(modifier = Modifier.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("Вес деталей", style = MaterialTheme.typography.labelSmall, color = Color(0xFF94A3B8))
+                                Text(
+                                    text = String.format(Locale.US, "%.2f кг", stats.partsWeightKg),
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color(0xFF38BDF8)
+                                )
+                                Text(String.format(Locale.US, "Лист: %.1f кг", stats.sheetWeightKg), style = MaterialTheme.typography.labelSmall, color = Color(0xFF64748B))
+                            }
+                        }
+
+                        Card(
+                            modifier = Modifier.weight(1f),
+                            border = BorderStroke(1.dp, Color(0xFF334155)),
+                            colors = CardDefaults.cardColors(containerColor = Color(0xFF162032))
+                        ) {
+                            Column(modifier = Modifier.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                Text("Время резки", style = MaterialTheme.typography.labelSmall, color = Color(0xFF94A3B8))
+                                val mins = (stats.estimatedTimeSec / 60.0).toInt()
+                                val secs = (stats.estimatedTimeSec % 60.0).toInt()
+                                Text(
+                                    text = "${mins}м ${secs}с",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    color = Color(0xFFF59E0B)
+                                )
+                                Text("${stats.pierceCount} врез.", style = MaterialTheme.typography.labelSmall, color = Color(0xFF64748B))
+                            }
+                        }
                     }
-                    TextButton(
-                        onClick = { showDeleteChoiceDialog = false },
-                        modifier = Modifier.fillMaxWidth()
-                    ) { Text("Отмена") }
                 }
             }
-        )
+            // === БЛОК 11: ВКЛАДКИ КОНСТРУКТОР И РЕДАКТОР КОДА .LST ===
+            if (selectedTab == 2) {
+                ShapeDesignerTab(
+                    selectedTab = selectedTab,
+                    onSelectTab = { selectedTab = it },
+                    onAddToLibrary = { shape ->
+                        val newIdx = libraryParts.size
+                        libraryParts = libraryParts + shape
+                        libraryQtyInputs = libraryQtyInputs + (newIdx to "1")
+                        librarySpacingInputs = librarySpacingInputs + (newIdx to partSpacing)
+                        selectedTab = 0
+                        Toast.makeText(context, "Деталь ${shape.name} добавлена в библиотеку", Toast.LENGTH_SHORT).show()
+                    },
+                    onExportDxf = { shape ->
+                        generatedPartForDxf = shape
+                        dxfExporter.launch("${shape.name}.dxf")
+                    }
+                )
+            }
+
+            if (selectedTab == 3) {
+                LstCodeEditorTab(
+                    selectedTab = selectedTab,
+                    onSelectTab = { selectedTab = it },
+                    rawLstCodeText = rawLstCodeText,
+                    onRawLstCodeChange = { rawLstCodeText = it },
+                    currentCfg = currentCfg,
+                    activeNestParts = activeNestParts,
+                    placedParts = placedParts,
+                    loadedLstFileName = loadedLstFileName,
+                    onApplyParsedLst = { parsed ->
+                        selectedMetal = parsed.metalType
+                        sheetW = String.format(Locale.US, "%.0f", parsed.sheetWidth)
+                        sheetH = String.format(Locale.US, "%.0f", parsed.sheetHeight)
+                        thickness = String.format(Locale.US, "%.1f", parsed.thickness)
+                        activeNestParts = emptyList()
+                        applyPlacedPartsWithHistory(parsed.placedParts)
+                        selectedTab = 1
+                    },
+                    onRequestSaveLst = { suggestedName -> lstSaver.launch(suggestedName) }
+                )
+            }
+        }
     }
-    // === БЛОК 11: ПОЛНОЭКРАННЫЙ РЕЖИМ ХОЛСТА РАСКРОЯ ===
+    // === БЛОК 12: ПОЛНОЭКРАННЫЙ ХОЛСТ РАСКРОЯ И ДИАЛОГИ ===
     fun closeFullScreenAndUnlockScroll() {
         zoomScale = 1f
         panOffset = Offset.Zero
@@ -1204,46 +1102,94 @@ fun NesterScreen(
             }
         }
     }
-    // === БЛОК 12: ВКЛАДКИ КОНСТРУКТОР И РЕДАКТОР КОДА .LST ===
-    if (selectedTab == 2) {
-        ShapeDesignerTab(
-            selectedTab = selectedTab,
-            onSelectTab = { selectedTab = it },
-            onAddToLibrary = { shape ->
-                val newIdx = libraryParts.size
-                libraryParts = libraryParts + shape
-                libraryQtyInputs = libraryQtyInputs + (newIdx to "1")
-                librarySpacingInputs = librarySpacingInputs + (newIdx to partSpacing)
+
+    if (showSnapDistanceDialog) {
+        AlertDialog(
+            onDismissRequest = { showSnapDistanceDialog = false },
+            title = { Text("Примагнитить на расстояние") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = snapDistanceInput, onValueChange = { snapDistanceInput = it }, label = { Text("Зазор (мм)") }, singleLine = true)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilledTonalButton(onClick = { val d = snapDistanceInput.replace(',', '.').toDoubleOrNull() ?: 5.0; snapSelectedGroupByDistance(d, "LEFT"); showSnapDistanceDialog = false }, modifier = Modifier.weight(1f)) { Text("◀ Влево") }
+                        FilledTonalButton(onClick = { val d = snapDistanceInput.replace(',', '.').toDoubleOrNull() ?: 5.0; snapSelectedGroupByDistance(d, "RIGHT"); showSnapDistanceDialog = false }, modifier = Modifier.weight(1f)) { Text("Вправо ▶") }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilledTonalButton(onClick = { val d = snapDistanceInput.replace(',', '.').toDoubleOrNull() ?: 5.0; snapSelectedGroupByDistance(d, "UP"); showSnapDistanceDialog = false }, modifier = Modifier.weight(1f)) { Text("▲ Вверх") }
+                        FilledTonalButton(onClick = { val d = snapDistanceInput.replace(',', '.').toDoubleOrNull() ?: 5.0; snapSelectedGroupByDistance(d, "DOWN"); showSnapDistanceDialog = false }, modifier = Modifier.weight(1f)) { Text("▼ Вниз") }
+                    }
+                }
             },
-            onExportDxf = { shape ->
-                generatedPartForDxf = shape
-                dxfExporter.launch("${shape.name}.dxf")
+            confirmButton = { TextButton(onClick = { showSnapDistanceDialog = false }) { Text("Закрыть") } }
+        )
+    }
+
+    if (showDeleteChoiceDialog && deleteTargetPartIndex in placedParts.indices) {
+        val targetPart = placedParts[deleteTargetPartIndex]
+        AlertDialog(
+            onDismissRequest = { showDeleteChoiceDialog = false },
+            title = { Text("Удаление детали «${targetPart.part.name}»") },
+            text = { Text("Удалить только выбранную деталь с листа или убрать её также из библиотеки?") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        applyPlacedPartsWithHistory(placedParts.filterIndexed { i, _ -> i != deleteTargetPartIndex })
+                        selectedIndices = emptySet()
+                        showDeleteChoiceDialog = false
+                    }
+                ) { Text("Только с листа") }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TextButton(
+                        onClick = {
+                            val delName = targetPart.part.name
+                            applyPlacedPartsWithHistory(placedParts.filter { it.part.name != delName })
+                            activeNestParts = activeNestParts.filter { it.name != delName }
+                            libraryParts = libraryParts.filter { it.name != delName }
+                            selectedIndices = emptySet()
+                            showDeleteChoiceDialog = false
+                        }
+                    ) { Text("И из библиотеки", color = MaterialTheme.colorScheme.error) }
+                    TextButton(onClick = { showDeleteChoiceDialog = false }) { Text("Отмена") }
+                }
             }
         )
     }
 
-    if (selectedTab == 3) {
-        LstCodeEditorTab(
-            selectedTab = selectedTab,
-            onSelectTab = { selectedTab = it },
-            rawLstCodeText = rawLstCodeText,
-            onRawLstCodeChange = { rawLstCodeText = it },
-            currentCfg = currentCfg,
-            activeNestParts = activeNestParts,
-            placedParts = placedParts,
-            loadedLstFileName = loadedLstFileName,
-            onApplyParsedLst = { parsed ->
-                selectedMetal = parsed.metalType
-                sheetW = String.format(Locale.US, "%.0f", parsed.sheetWidth)
-                sheetH = String.format(Locale.US, "%.0f", parsed.sheetHeight)
-                thickness = String.format(Locale.US, "%.1f", parsed.thickness)
-                activeNestParts = emptyList()
-                applyPlacedPartsWithHistory(parsed.placedParts)
+    if (showAboutDialog) {
+        AlertDialog(
+            onDismissRequest = { showAboutDialog = false },
+            title = { Text("YVS Trumpf Laser Nester") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Версия: $appVersionName", fontWeight = FontWeight.Bold)
+                    Text("Мобильная CAD/CAM-система раскроя листового металла и генерации программ для станков лазерной резки TRUMPF TruLaser 3030 (3200 Вт).")
+                    Text("Автор и разработчик: YV Code Logic Lab", fontWeight = FontWeight.SemiBold)
+                    Text("Республика Беларусь, г. Брест")
+                }
             },
-            onRequestSaveLst = { suggestedName -> lstSaver.launch(suggestedName) }
+            confirmButton = { TextButton(onClick = { showAboutDialog = false }) { Text("Закрыть") } }
+        )
+    }
+
+    if (showLicenseDialog) {
+        AlertDialog(
+            onDismissRequest = { showLicenseDialog = false },
+            title = { Text("Лицензионное соглашение") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("© 2026 YV Code Logic Lab (Brest, Belarus). Все права защищены.", fontWeight = FontWeight.Bold)
+                    Text("Программное обеспечение YVS TLN распространяется «как есть» для инженерного раскроя и подготовки УП .LST.")
+                    Text(
+                        text = "GitHub: https://github.com",
+                        color = MaterialTheme.colorScheme.primary,
+                        textDecoration = TextDecoration.Underline
+                    )
+                }
+            },
+            confirmButton = { TextButton(onClick = { showLicenseDialog = false }) { Text("Принято") } }
         )
     }
 }
-
-
 
