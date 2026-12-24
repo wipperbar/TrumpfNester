@@ -1,13 +1,11 @@
 package com.example.trumpfnester
 
 import kotlin.math.abs
-import kotlin.math.ceil
 import kotlin.math.cos
-import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.sin
 
-// === БЛОК 1: СТРУКТУРЫ ГАБАРИТОВ, БЫСТРАЯ СЕТКА ЗАНЯТОСТИ И ПРОВЕРКА ЗАЗОРА ===
+// === БЛОК 1: СТРУКТУРЫ ГАБАРИТОВ И ТОЧНАЯ ПРОВЕРКА ЗАЗОРА МЕЖДУ КОНТУРАМИ ===
 object NesterEngine {
 
     private data class RectMm(val x1: Double, val y1: Double, val x2: Double, val y2: Double) {
@@ -58,7 +56,8 @@ object NesterEngine {
         }
         return inside
     }
- // === БЛОК 2: ШАБЛОНЫ КОНТУРОВ (0°, 90°, 180°, 270°) И ПОИСК КАРМАНОВ/ОТВЕРСТИЙ ===
+
+    // === БЛОК 2: ШАБЛОНЫ КОНТУРОВ ПОД ЛЮБЫМ УГЛОМ И ИЗВЛЕЧЕНИЕ СЕГМЕНТОВ ===
     private fun buildRotatedTemplate(part: DxfPart, rotDeg: Double): Triple<Double, Double, List<SegMm>> {
         val rad = Math.toRadians(rotDeg)
         val cosA = cos(rad)
@@ -149,58 +148,34 @@ object NesterEngine {
         return segs
     }
 
-// === БЛОК 3: МГНОВЕННАЯ АВТОРАСКЛАДКА «ВАЛЕТОМ» + УКЛАДКА ВНУТРЬ ВЫРЕЗОВ И ОТВЕРСТИЙ ===
+    // === БЛОК 3: ДВУХЭТАПНАЯ ПРОМЫШЛЕННАЯ РАСКЛАДКА (СЕТКА + ДОБОР ОСТАТКА С ПОВОРОТОМ) ===
     fun nest(parts: List<DxfPart>, config: SheetConfig): List<PlacedPart> {
         return nestWithStats(parts, config).placedParts
     }
 
     fun nestWithStats(parts: List<DxfPart>, config: SheetConfig): NestResult {
-        val allInstances = mutableListOf<DxfPart>()
-        for (part in parts) {
-            repeat(part.quantity.coerceAtLeast(0)) {
-                allInstances.add(part)
-            }
-        }
-        if (allInstances.isEmpty()) return NestResult(emptyList(), 0, 0)
+        val validGroups = parts.filter { it.quantity > 0 }.sortedByDescending { it.width * it.height }
+        if (validGroups.isEmpty()) return NestResult(emptyList(), 0, 0)
 
-        val sorted = allInstances.sortedByDescending { it.width * it.height }
         val placed = mutableListOf<PlacedPart>()
         val placedSegments = mutableListOf<Pair<RectMm, List<SegMm>>>()
 
         val margin = config.edgeMargin
         val gap = maxOf(config.partSpacing, 1.0)
-        val minSheetX = margin
-        val minSheetY = margin
-        val maxSheetX = config.sheetWidth - margin
-        val maxSheetY = config.sheetHeight - margin
+        val minX = margin
+        val minY = margin
+        val maxX = config.sheetWidth - margin
+        val maxY = config.sheetHeight - margin
         val alignRight = config.nestAlignment == NestAlignment.BOTTOM_RIGHT || config.nestAlignment == NestAlignment.TOP_RIGHT
         val alignBottom = config.nestAlignment == NestAlignment.BOTTOM_LEFT || config.nestAlignment == NestAlignment.BOTTOM_RIGHT
-
-        // Быстрая растровая карта занятости листа с разрешением 4 мм для мгновенного отсечения
-        val cellMm = 4.0
-        val gridW = ceil(config.sheetWidth / cellMm).toInt().coerceAtLeast(1)
-        val gridH = ceil(config.sheetHeight / cellMm).toInt().coerceAtLeast(1)
-        val occupiedGrid = BooleanArray(gridW * gridH)
-
-        fun markGridOccupied(segs: List<SegMm>) {
-            for (s in segs) {
-                val x1 = floor((minOf(s.x1, s.x2)) / cellMm).toInt().coerceIn(0, gridW - 1)
-                val x2 = floor((maxOf(s.x1, s.x2)) / cellMm).toInt().coerceIn(0, gridW - 1)
-                val y1 = floor((minOf(s.y1, s.y2)) / cellMm).toInt().coerceIn(0, gridH - 1)
-                val y2 = floor((maxOf(s.y1, s.y2)) / cellMm).toInt().coerceIn(0, gridH - 1)
-                for (gx in x1..x2) {
-                    for (gy in y1..y2) occupiedGrid[gy * gridW + gx] = true
-                }
-            }
-        }
 
         val templateCache = mutableMapOf<Pair<String, Double>, Triple<Double, Double, List<SegMm>>>()
         fun getTemplate(part: DxfPart, rot: Double) =
             templateCache.getOrPut(part.name to rot) { buildRotatedTemplate(part, rot) }
 
-        fun isValidTrueShape(bx: Double, by: Double, pw: Double, ph: Double, localSegs: List<SegMm>): Boolean {
-            if (bx < minSheetX - 0.01 || bx + pw > maxSheetX + 0.01) return false
-            if (by < minSheetY - 0.01 || by + ph > maxSheetY + 0.01) return false
+        fun isValidPosition(bx: Double, by: Double, pw: Double, ph: Double, localSegs: List<SegMm>): Boolean {
+            if (bx < minX - 0.01 || bx + pw > maxX + 0.01) return false
+            if (by < minY - 0.01 || by + ph > maxY + 0.01) return false
             val candRect = RectMm(bx, by, bx + pw, by + ph)
             val worldSegs = localSegs.map { SegMm(it.x1 + bx, it.y1 + by, it.x2 + bx, it.y2 + by) }
 
@@ -211,7 +186,6 @@ object NesterEngine {
                             if (segToSegDist(s1, s2) < gap - 0.02) return false
                         }
                     }
-                    // Запрет попадания детали внутрь чужого контура, если выключена укладка в окна/отходы
                     if (!config.nestInScrapWindows) {
                         if (worldSegs.isNotEmpty() && isPointInSegPoly(worldSegs[0].x1, worldSegs[0].y1, otherSegs)) return false
                         if (otherSegs.isNotEmpty() && isPointInSegPoly(otherSegs[0].x1, otherSegs[0].y1, worldSegs)) return false
@@ -221,109 +195,152 @@ object NesterEngine {
             return true
         }
 
-        val candXs = LinkedHashSet<Double>().apply { add(if (alignRight) maxSheetX else minSheetX) }
-        val candYs = LinkedHashSet<Double>().apply { add(if (alignBottom) maxSheetY else minSheetY) }
-        var unplacedCount = 0
+        fun addPlacedInstance(part: DxfPart, bx: Double, by: Double, rot: Double) {
+            val (fw, fh, localSegs) = getTemplate(part, rot)
+            val (ox, oy) = originForBounds(bx, by, part, rot)
+            placed.add(PlacedPart(part = part, x = ox, y = oy, rotationAngle = rot))
+            val worldSegs = localSegs.map { SegMm(it.x1 + bx, it.y1 + by, it.x2 + bx, it.y2 + by) }
+            placedSegments.add(RectMm(bx, by, bx + fw, by + fh) to worldSegs)
+        }
 
-        for (part in sorted) {
-            val allowedAngles = when (config.nestOrientation) {
-                NestOrientation.ALONG_X -> listOf(0.0, 180.0)
-                NestOrientation.ACROSS_Y -> listOf(90.0, 270.0)
-                NestOrientation.AUTO -> if (config.autoRotateForEconomy && abs(part.width - part.height) > 0.5) {
-                    listOf(0.0, 180.0, 90.0, 270.0)
+        val leftoverParts = mutableListOf<DxfPart>()
+
+        // ЭТАП 1: Быстрая укладка одинаковых деталей регулярными рядами и столбцами
+        for (group in validGroups) {
+            val qty = group.quantity
+            val baseRotations = when (config.nestOrientation) {
+                NestOrientation.ALONG_X -> listOf(0.0)
+                NestOrientation.ACROSS_Y -> listOf(90.0)
+                NestOrientation.AUTO -> if (config.autoRotateForEconomy && abs(group.width - group.height) > 0.5) {
+                    listOf(0.0, 90.0)
                 } else {
-                    listOf(0.0, 180.0)
+                    listOf(0.0)
                 }
             }
 
-            var bestScore = Double.POSITIVE_INFINITY
-            var bestPlacement: Triple<Double, Double, Double>? = null
+            // Выбираем, какая регулярная сетка (0° или 90°) вместит больше деталей на свободное поле
+            var bestGridLayout: List<Triple<Double, Double, Double>> = emptyList()
 
-            val orderedXs = if (alignRight) candXs.sortedDescending() else candXs.sorted()
-            val orderedYs = if (alignBottom) candYs.sortedDescending() else candYs.sorted()
-
-            for (rotAngle in allowedAngles) {
-                val (pw, ph, localSegs) = getTemplate(part, rotAngle)
-                for (cyAnchor in orderedYs) {
-                    val baseCy = if (alignBottom) cyAnchor - ph else cyAnchor
-                    if (baseCy < minSheetY - 0.01 || baseCy + ph > maxSheetY + 0.01) continue
-
-                    for (cxAnchor in orderedXs) {
-                        val baseCx = if (alignRight) cxAnchor - pw else cxAnchor
-                        if (baseCx < minSheetX - 0.01 || baseCx + pw > maxSheetX + 0.01) continue
-
-                        // Быстрая проверка центральной ячейки детали по растровой сетке
-                        val midGx = ((baseCx + pw * 0.5) / cellMm).toInt().coerceIn(0, gridW - 1)
-                        val midGy = ((baseCy + ph * 0.5) / cellMm).toInt().coerceIn(0, gridH - 1)
-                        if (occupiedGrid[midGy * gridW + midGx]) continue
-
-                        if (isValidTrueShape(baseCx, baseCy, pw, ph, localSegs)) {
-                            var slideX = baseCx
-                            var slideY = baseCy
-                            val stepX = if (alignRight) (pw * 0.15).coerceIn(2.0, 20.0) else -(pw * 0.15).coerceIn(2.0, 20.0)
-                            val stepY = if (alignBottom) (ph * 0.15).coerceIn(2.0, 20.0) else -(ph * 0.15).coerceIn(2.0, 20.0)
-
-                            repeat(6) {
-                                if (isValidTrueShape(slideX + stepX, slideY, pw, ph, localSegs)) slideX += stepX
+            for (rot in baseRotations) {
+                val (pw, ph, localSegs) = getTemplate(group, rot)
+                // Вычисляем минимальный плотный шаг по X с учётом вложения соседней детали в ряду
+                var stepX = pw + gap
+                if (config.autoRotateForEconomy && qty >= 2) {
+                    var testX = pw + gap
+                    val minTryX = (pw * 0.45).coerceAtLeast(gap + 2.0)
+                    while (testX - 2.0 >= minTryX) {
+                        val s1 = localSegs
+                        val s2 = localSegs.map { SegMm(it.x1 + (testX - 2.0), it.y1, it.x2 + (testX - 2.0), it.y2) }
+                        var ok = true
+                        for (a in s1) {
+                            for (b in s2) {
+                                if (segToSegDist(a, b) < gap - 0.02) { ok = false; break }
                             }
-                            repeat(6) {
-                                if (isValidTrueShape(slideX, slideY + stepY, pw, ph, localSegs)) slideY += stepY
-                            }
+                            if (!ok) break
+                        }
+                        if (ok) testX -= 2.0 else break
+                    }
+                    stepX = testX
+                }
+                val stepY = ph + gap
 
-                            val distY = if (alignBottom) (maxSheetY - (slideY + ph)) else (slideY - minSheetY)
-                            val distX = if (alignRight) (maxSheetX - (slideX + pw)) else (slideX - minSheetX)
-                            val score = distY * 10000.0 + distX
-                            if (score < bestScore) {
-                                bestScore = score
-                                bestPlacement = Triple(slideX, slideY, rotAngle)
-                            }
-                            break
+                val candidatePositions = mutableListOf<Triple<Double, Double, Double>>()
+                var curY = if (alignBottom) maxY - ph else minY
+                while ((if (alignBottom) curY >= minY - 0.01 else curY + ph <= maxY + 0.01) && candidatePositions.size < qty) {
+                    var curX = if (alignRight) maxX - pw else minX
+                    var placedInThisRow = false
+                    while ((if (alignRight) curX >= minX - 0.01 else curX + pw <= maxX + 0.01) && candidatePositions.size < qty) {
+                        if (isValidPosition(curX, curY, pw, ph, localSegs)) {
+                            candidatePositions.add(Triple(curX, curY, rot))
+                            placedInThisRow = true
+                            curX += if (alignRight) -stepX else stepX
+                        } else {
+                            // Если место занято, аккуратно перепрыгиваем препятствие
+                            curX += if (alignRight) -(pw * 0.5 + gap).coerceAtLeast(10.0) else (pw * 0.5 + gap).coerceAtLeast(10.0)
                         }
                     }
+                    curY += if (alignBottom) {
+                        if (placedInThisRow) -stepY else -(ph * 0.5 + gap).coerceAtLeast(10.0)
+                    } else {
+                        if (placedInThisRow) stepY else (ph * 0.5 + gap).coerceAtLeast(10.0)
+                    }
+                }
+
+                if (candidatePositions.size > bestGridLayout.size) {
+                    bestGridLayout = candidatePositions
                 }
             }
 
-            if (bestPlacement != null) {
-                val (bx, by, bRot) = bestPlacement
-                val (fw, fh, localSegs) = getTemplate(part, bRot)
-                val (ox, oy) = originForBounds(bx, by, part, bRot)
-                placed.add(PlacedPart(part = part, x = ox, y = oy, rotationAngle = bRot))
-                val worldSegs = localSegs.map { SegMm(it.x1 + bx, it.y1 + by, it.x2 + bx, it.y2 + by) }
-                placedSegments.add(RectMm(bx, by, bx + fw, by + fh) to worldSegs)
-                markGridOccupied(worldSegs)
+            bestGridLayout.forEach { (bx, by, rot) -> addPlacedInstance(group, bx, by, rot) }
 
-                if (alignRight) candXs.add(bx - gap) else candXs.add(bx + fw + gap)
-                if (alignBottom) candYs.add(by - gap) else candYs.add(by + fh + gap)
-
-                // Добавляем внутренние точки U-образных вырезов и отверстий крупной детали как кандидаты для мелких деталей
-                if (config.nestInScrapWindows && (fw > 45.0 || fh > 45.0)) {
-                    for (seg in worldSegs) {
-                        val sx = (seg.x1 + seg.x2) * 0.5
-                        val sy = (seg.y1 + seg.y2) * 0.5
-                        if (alignRight) {
-                            candXs.add(sx - gap)
-                            candXs.add(sx + gap)
-                        } else {
-                            candXs.add(sx + gap)
-                            candXs.add(sx - gap)
-                        }
-                        if (alignBottom) {
-                            candYs.add(sy - gap)
-                            candYs.add(sy + gap)
-                        } else {
-                            candYs.add(sy + gap)
-                            candYs.add(sy - gap)
-                        }
-                    }
-                }
-            } else {
-                unplacedCount++
+            val remQty = qty - bestGridLayout.size
+            if (remQty > 0) {
+                leftoverParts.add(group.copy(quantity = remQty))
             }
         }
+        // === БЛОК 4: ЭТАП 2 (ДОБОР ОСТАТКА ПОД ЛЮБЫМ УГЛОМ) И ПОИСК СВОБОДНОГО МЕСТА ===
+        var unplacedCount = 0
+        if (leftoverParts.isNotEmpty()) {
+            val extraAngles = if (config.autoRotateForEconomy) {
+                listOf(90.0, 270.0, 0.0, 180.0, 45.0, 135.0, 30.0, 60.0)
+            } else {
+                when (config.nestOrientation) {
+                    NestOrientation.ALONG_X -> listOf(0.0, 180.0)
+                    NestOrientation.ACROSS_Y -> listOf(90.0, 270.0)
+                    NestOrientation.AUTO -> listOf(90.0, 270.0, 0.0, 180.0)
+                }
+            }
+
+            // Собираем опорные координаты краёв уже уложенных деталей и краёв листа
+            val anchorXs = LinkedHashSet<Double>().apply {
+                add(if (alignRight) maxX else minX)
+                placedSegments.forEach { (r, _) ->
+                    add(if (alignRight) r.x1 - gap else r.x2 + gap)
+                    add(if (alignRight) r.x2 else r.x1)
+                }
+            }
+            val anchorYs = LinkedHashSet<Double>().apply {
+                add(if (alignBottom) maxY else minY)
+                placedSegments.forEach { (r, _) ->
+                    add(if (alignBottom) r.y1 - gap else r.y2 + gap)
+                    add(if (alignBottom) r.y2 else r.y1)
+                }
+            }
+
+            for (remGroup in leftoverParts) {
+                repeat(remGroup.quantity) {
+                    var placedExtra = false
+                    val xsList = if (alignRight) anchorXs.sortedDescending() else anchorXs.sorted()
+                    val ysList = if (alignBottom) anchorYs.sortedDescending() else anchorYs.sorted()
+
+                    for (ang in extraAngles) {
+                        val (pw, ph, localSegs) = getTemplate(remGroup, ang)
+                        for (ay in ysList) {
+                            val cy = if (alignBottom) ay - ph else ay
+                            if (cy < minY - 0.01 || cy + ph > maxY + 0.01) continue
+                            for (ax in xsList) {
+                                val cx = if (alignRight) ax - pw else ax
+                                if (cx < minX - 0.01 || cx + pw > maxX + 0.01) continue
+                                if (isValidPosition(cx, cy, pw, ph, localSegs)) {
+                                    addPlacedInstance(remGroup, cx, cy, ang)
+                                    anchorXs.add(if (alignRight) cx - gap else cx + pw + gap)
+                                    anchorYs.add(if (alignBottom) cy - gap else cy + ph + gap)
+                                    placedExtra = true
+                                    break
+                                }
+                            }
+                            if (placedExtra) break
+                        }
+                        if (placedExtra) break
+                    }
+                    if (!placedExtra) unplacedCount++
+                }
+            }
+        }
+
         return NestResult(placed, placed.size, unplacedCount)
     }
 
-    // === БЛОК 4: ПОИСК БЛИЖАЙШЕГО СВОБОДНОГО ПУСТОГО МЕСТА (ДЛЯ КОПИРОВАНИЯ И ПЕРЕТАСКИВАНИЯ) ===
     fun findNearestFreeSpot(
         movingParts: List<PlacedPart>,
         allParts: List<PlacedPart>,
@@ -371,7 +388,6 @@ object NesterEngine {
         var bestShift: Pair<Double, Double>? = null
         var bestDist = Double.POSITIVE_INFINITY
 
-        // Спиральный поиск ближайшей свободной точки вокруг текущей позиции
         for (radiusStep in 1..120) {
             val r = radiusStep * step
             if (bestDist < r - step) break
@@ -435,6 +451,7 @@ object NesterEngine {
                 xPos = safeX + stepMm
             } else break
         }
+
         // === БЛОК 6: ГОРИЗОНТАЛЬНЫЕ РЕЗЫ РЕШЁТКИ И ЗАВЕРШЕНИЕ ===
         val fullWidth = config.sheetWidth
         var yPos = stepMm
