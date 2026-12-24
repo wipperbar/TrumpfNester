@@ -1120,6 +1120,46 @@ fun NesterScreen() {
             }
         }
     }
+    // === БЛОК 12: ВКЛАДКИ КОНСТРУКТОР И РЕДАКТОР КОДА .LST ===
+    if (selectedTab == 2) {
+        ShapeDesignerTab(
+            selectedTab = selectedTab,
+            onSelectTab = { selectedTab = it },
+            onAddToLibrary = { shape ->
+                val newIdx = libraryParts.size
+                libraryParts = libraryParts + shape
+                libraryQtyInputs = libraryQtyInputs + (newIdx to "1")
+                librarySpacingInputs = librarySpacingInputs + (newIdx to partSpacing)
+            },
+            onExportDxf = { shape ->
+                generatedPartForDxf = shape
+                dxfExporter.launch("${shape.name}.dxf")
+            }
+        )
+    }
+
+    if (selectedTab == 3) {
+        LstCodeEditorTab(
+            selectedTab = selectedTab,
+            onSelectTab = { selectedTab = it },
+            rawLstCodeText = rawLstCodeText,
+            onRawLstCodeChange = { rawLstCodeText = it },
+            currentCfg = currentCfg,
+            activeNestParts = activeNestParts,
+            placedParts = placedParts,
+            loadedLstFileName = loadedLstFileName,
+            onApplyParsedLst = { parsed ->
+                selectedMetal = parsed.metalType
+                sheetW = String.format(Locale.US, "%.0f", parsed.sheetWidth)
+                sheetH = String.format(Locale.US, "%.0f", parsed.sheetHeight)
+                thickness = String.format(Locale.US, "%.1f", parsed.thickness)
+                activeNestParts = emptyList()
+                applyPlacedPartsWithHistory(parsed.placedParts)
+            },
+            onRequestSaveLst = { suggestedName -> lstSaver.launch(suggestedName) }
+        )
+    }
+}
 
 
 
