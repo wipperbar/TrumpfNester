@@ -32,7 +32,7 @@ import kotlin.math.hypot
 import kotlin.math.roundToInt
 import kotlin.math.sin
 
-// === БЛОК 1: РАСЧЁТ ГАБАРИТОВ ДЕТАЛИ И ПОЛИГОНОВ КОНТУРА ===
+// === БЛОК 1: РАСЧЁТ ГАБАРИТОВ ДЕТАЛИ И ВЫСОКОТОЧНЫХ ПОЛИГОНОВ КОНТУРА ===
 fun getPartBoundsMm(p: PlacedPart): List<Double> {
     val rad = Math.toRadians(p.rotationAngle)
     val cosA = cos(rad)
@@ -62,7 +62,7 @@ private fun contourToPolygon(contour: DxfContour): List<Point2D> {
                 poly.add(ent.end)
             }
             is DxfEntity.Arc -> {
-                val steps = if (ent.isFullCircle) 48 else 16
+                val steps = if (ent.isFullCircle) 72 else 36
                 val startRad = Math.toRadians(ent.startAngleDeg)
                 val sweepDeg = if (ent.isFullCircle) 360.0 else ((ent.endAngleDeg - ent.startAngleDeg + 360.0) % 360.0)
                 for (i in 0..steps) {
@@ -88,7 +88,29 @@ private fun isPointInPolygon(px: Double, py: Double, poly: List<Point2D>): Boole
     }
     return inside
 }
-// === БЛОК 2: ШТРИХОВКА ВНУТРИ КОНТУРА И ПЕРЕВОД КОНТУРА В ГРАВИРОВКУ ===
+
+// === БЛОК 2: ОБВОДКА КОНТУРОВ ПЕРЕД ШТРИХОВКОЙ И ТОЧНАЯ ШТРИХОВКА СТРОГО ВНУТРИ ===
+private fun minDistPointToPolyEdges(px: Double, py: Double, polys: List<List<Point2D>>): Double {
+    var minD = Double.MAX_VALUE
+    for (poly in polys) {
+        for (i in poly.indices) {
+            val a = poly[i]
+            val b = poly[(i + 1) % poly.size]
+            val dx = b.x - a.x
+            val dy = b.y - a.y
+            val l2 = dx * dx + dy * dy
+            val d = if (l2 < 1e-9) {
+                hypot(px - a.x, py - a.y)
+            } else {
+                val t = (((px - a.x) * dx + (py - a.y) * dy) / l2).coerceIn(0.0, 1.0)
+                hypot(px - (a.x + t * dx), py - (a.y + t * dy))
+            }
+            if (d < minD) minD = d
+        }
+    }
+    return minD
+}
+
 fun buildHatchForTargetContour(
     part: DxfPart,
     targetContour: DxfContour,
@@ -97,18 +119,21 @@ fun buildHatchForTargetContour(
     val targetPoly = contourToPolygon(targetContour)
     if (targetPoly.size < 3) return null
 
-    val allPolys = part.contours.filter { !it.isEngraving }.map { contourToPolygon(it) }.filter { it.size >= 3 }
+    val cutContours = part.contours.filter { !it.isEngraving }
+    val allPolys = cutContours.map { contourToPolygon(it) }.filter { it.size >= 3 }
+    val holePolys = cutContours.filter { it.isHole && it != targetContour }.map { contourToPolygon(it) }.filter { it.size >= 3 }
 
     val minX = targetPoly.minOf { it.x }
     val maxX = targetPoly.maxOf { it.x }
     val minY = targetPoly.minOf { it.y }
     val maxY = targetPoly.maxOf { it.y }
-    if (maxX - minX < 0.5 || maxY - minY < 0.5) return null
+    if (maxX - minX < 0.6 || maxY - minY < 0.6) return null
 
     val effStep = stepMm.coerceAtLeast(0.25)
+    val wallClearance = 0.22
     val hatchLines = mutableListOf<DxfEntity>()
-    var y = minY + effStep
-    while (y < maxY - 0.1) {
+    var y = minY + wallClearance
+    while (y <= maxY - wallClearance) {
         val xs = mutableListOf<Double>()
         allPolys.forEach { poly ->
             for (i in poly.indices) {
@@ -123,10 +148,16 @@ fun buildHatchForTargetContour(
         xs.sort()
         var k = 0
         while (k + 1 < xs.size) {
-            val x1 = xs[k] + 0.15
-            val x2 = xs[k + 1] - 0.15
+            var x1 = xs[k] + wallClearance
+            var x2 = xs[k + 1] - wallClearance
+            // Подрезаем концы штриха, если наклонная стенка или дуга подходит ближе 0.22 мм
+            while (x1 < x2 && minDistPointToPolyEdges(x1, y, allPolys) < wallClearance - 0.01) x1 += 0.08
+            while (x2 > x1 && minDistPointToPolyEdges(x2, y, allPolys) < wallClearance - 0.01) x2 -= 0.08
+
             val midX = (x1 + x2) / 2.0
-            if (x2 - x1 > 0.2 && isPointInPolygon(midX, y, targetPoly)) {
+            val inTarget = isPointInPolygon(midX, y, targetPoly)
+            val inAnyHole = holePolys.any { isPointInPolygon(midX, y, it) }
+            if (x2 - x1 > 0.25 && inTarget && !inAnyHole && minDistPointToPolyEdges(midX, y, allPolys) >= wallClearance - 0.02) {
                 hatchLines.add(DxfEntity.Line(Point2D(x1, y), Point2D(x2, y)))
             }
             k += 2
@@ -164,20 +195,29 @@ fun toggleHatchAtPoint(placed: PlacedPart, sheetX: Double, sheetY: Double, stepM
     if (bestIdx == -1) return placed
     val targetContour = placed.part.contours[bestIdx]
     val targetPoly = contourToPolygon(targetContour)
-    val newContours = placed.part.contours.toMutableList()
 
-    val existingHatchIdx = newContours.indexOfFirst { c ->
-        c.isEngraving && c.entities.size > 1 && c.entities.first().let { first ->
-            isPointInPolygon((first.start.x + first.end.x) / 2.0, (first.start.y + first.end.y) / 2.0, targetPoly)
+    val hasExistingHatch = placed.part.contours.any { c ->
+        c.isEngraving && c.entities.size > 2 && c.entities.any { ent ->
+            isPointInPolygon((ent.start.x + ent.end.x) / 2.0, (ent.start.y + ent.end.y) / 2.0, targetPoly)
         }
     }
-    if (existingHatchIdx != -1) {
-        newContours.removeAt(existingHatchIdx)
+
+    if (hasExistingHatch) {
+        // Снимаем штриховку и предварительную обводку контуров, оставляя только резку
+        val cleanCutContours = placed.part.contours.filter { !it.isEngraving }
+        return placed.copy(part = placed.part.copy(contours = cleanCutContours))
     } else {
         val hatch = buildHatchForTargetContour(placed.part, targetContour, stepMm) ?: return placed
-        newContours.add(hatch)
+        val baseCutContours = placed.part.contours.filter { !it.isEngraving }
+        // 1) Сначала жёлтая обводка наружного и внутренних контуров
+        val outlineEngraveContours = baseCutContours.map { c ->
+            c.copy(isEngraving = true)
+        }
+        // 2) Затем штриховка внутри контура
+        // 3) Затем обычная вырезка по контуру
+        val orderedContours = outlineEngraveContours + listOf(hatch) + baseCutContours
+        return placed.copy(part = placed.part.copy(contours = orderedContours))
     }
-    return placed.copy(part = placed.part.copy(contours = newContours))
 }
 
 fun toggleContourEngravingAtPoint(placed: PlacedPart, sheetX: Double, sheetY: Double): PlacedPart {
