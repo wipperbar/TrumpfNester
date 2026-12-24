@@ -2,6 +2,7 @@ package com.example.trumpfnester
 
 import android.content.Intent
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.provider.OpenableColumns
 import android.widget.Toast
@@ -30,21 +31,52 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
-// === БЛОК 1: ТОЧКА ВХОДА ПРИЛОЖЕНИЯ И ВЕРСИЯ ===
+// === БЛОК 1: ТОЧКА ВХОДА ПРИЛОЖЕНИЯ, ПРИЁМ ВНЕШНИХ ФАЙЛОВ И ВЕРСИЯ ===
 class MainActivity : ComponentActivity() {
+    var incomingUriState = mutableStateOf<Uri?>(null)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        extractIncomingUri(intent)?.let { incomingUriState.value = it }
         setContent {
             MaterialTheme {
-                NesterScreen()
+                NesterScreen(
+                    incomingUri = incomingUriState.value,
+                    onConsumeIncomingUri = { incomingUriState.value = null }
+                )
             }
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        extractIncomingUri(intent)?.let { incomingUriState.value = it }
+    }
+
+    private fun extractIncomingUri(intent: Intent?): Uri? {
+        if (intent == null) return null
+        if (intent.action == Intent.ACTION_VIEW) {
+            return intent.data
+        }
+        if (intent.action == Intent.ACTION_SEND) {
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                intent.getParcelableExtra(Intent.EXTRA_STREAM, Uri::class.java)
+            } else {
+                @Suppress("DEPRECATION")
+                intent.getParcelableExtra(Intent.EXTRA_STREAM)
+            }
+        }
+        return null
     }
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun NesterScreen() {
+fun NesterScreen(
+    incomingUri: Uri? = null,
+    onConsumeIncomingUri: () -> Unit = {}
+) {
     val context = LocalContext.current
     val appVersionName = remember {
         try {
@@ -62,6 +94,8 @@ fun NesterScreen() {
     var showHelpMenu by remember { mutableStateOf(false) }
     var showAboutDialog by remember { mutableStateOf(false) }
     var showLicenseDialog by remember { mutableStateOf(false) }
+
+
  
 // === БЛОК 2: СОСТОЯНИЯ ПАРАМЕТРОВ ЛИСТА, ТЕХНОЛОГИИ И ХОЛСТА ===
     var selectedMetal by remember { mutableStateOf(MetalType.BLACK_STEEL) }
@@ -217,15 +251,47 @@ fun NesterScreen() {
     LaunchedEffect(currentCfg, placedParts) {
         rawLstCodeText = ""
     }
-    // === БЛОК 4: ФАЙЛОВЫЕ ДИАЛОГИ ИМПОРТА И ЭКСПОРТА ===
-    val cadPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
-        uri?.let {
-            var realName = "part_${libraryParts.size + 1}.dxf"
-            context.contentResolver.query(it, null, null, null, null)?.use { cursor ->
-                val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
-                if (cursor.moveToFirst() && nameIdx != -1) realName = cursor.getString(nameIdx)
-            }
-            context.contentResolver.openInputStream(it)?.use { stream ->
+    // === БЛОК 4: ФАЙЛОВЫЕ ДИАЛОГИ ИМПОРТА И ПРИЁМ ФАЙЛОВ ИЗ СИСТЕМЫ (VIBER / TELEGRAM / ПРОВОДНИК) ===
+    fun importExternalFileUri(uri: Uri, autoPlaceIfEmpty: Boolean = false) {
+        var realName = "part_${libraryParts.size + 1}.dxf"
+        context.contentResolver.query(uri, null, null, null, null)?.use { cursor ->
+            val nameIdx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+            if (cursor.moveToFirst() && nameIdx != -1) realName = cursor.getString(nameIdx)
+        }
+        if (realName == "part_${libraryParts.size + 1}.dxf") {
+            uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.contains('.') }?.let { realName = it }
+        }
+
+        val isLstFile = realName.lowercase().endsWith(".lst")
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            if (isLstFile) {
+                val rawText = stream.bufferedReader().readText()
+                val parsed = LstParser.parse(rawText.byteInputStream(), realName)
+                if (parsed.placedParts.isNotEmpty()) {
+                    selectedMetal = parsed.metalType
+                    sheetW = String.format(Locale.US, "%.0f", parsed.sheetWidth)
+                    sheetH = String.format(Locale.US, "%.0f", parsed.sheetHeight)
+                    thickness = String.format(Locale.US, "%.1f", parsed.thickness)
+                    libraryParts = parsed.parts
+                    val newQ = mutableMapOf<Int, String>(); val newS = mutableMapOf<Int, String>()
+                    parsed.parts.forEachIndexed { i, p -> newQ[i] = p.quantity.toString(); newS[i] = partSpacing }
+                    libraryQtyInputs = newQ; librarySpacingInputs = newS
+                    activeNestParts = emptyList()
+                    placedParts = parsed.placedParts
+                    unplacedPartsCount = 0
+                    undoStack = emptyList(); redoStack = emptyList()
+                    loadedLstFileName = realName
+                    rawLstCodeText = rawText
+                    selectedIndices = emptySet()
+                    zoomScale = 1f; panOffset = Offset.Zero
+                    selectedTab = 1
+                    Toast.makeText(context, "Открыт .LST: ${parsed.placedParts.count { !it.isGridCut }} дет.", Toast.LENGTH_SHORT).show()
+                } else {
+                    rawLstCodeText = rawText
+                    selectedTab = 3
+                    Toast.makeText(context, "Код .LST открыт во вкладке Код .LST", Toast.LENGTH_SHORT).show()
+                }
+            } else {
                 val foundParts: List<DxfPart> = CadFileParser.parseAll(stream, realName, 1)
                 if (foundParts.isNotEmpty()) {
                     val startIdx = libraryParts.size
@@ -238,12 +304,28 @@ fun NesterScreen() {
                     }
                     libraryQtyInputs = newQty
                     librarySpacingInputs = newSpc
-                    Toast.makeText(context, "Загружено: ${foundParts.size} дет.", Toast.LENGTH_SHORT).show()
+                    if (autoPlaceIfEmpty && activeNestParts.isEmpty() && placedParts.isEmpty()) {
+                        activeNestParts = foundParts.map { it.copy(quantity = 1) }
+                    }
+                    selectedTab = 0
+                    Toast.makeText(context, "Загружено ($realName): ${foundParts.size} дет.", Toast.LENGTH_SHORT).show()
                 } else {
-                    Toast.makeText(context, "Контуры в файле не найдены", Toast.LENGTH_SHORT).show()
+                    Toast.makeText(context, "Контуры в файле «$realName» не найдены", Toast.LENGTH_LONG).show()
                 }
             }
         }
+    }
+
+    LaunchedEffect(incomingUri) {
+        if (incomingUri != null) {
+            runCatching { importExternalFileUri(incomingUri, autoPlaceIfEmpty = true) }
+                .onFailure { Toast.makeText(context, "Ошибка чтения файла", Toast.LENGTH_SHORT).show() }
+            onConsumeIncomingUri()
+        }
+    }
+
+    val cadPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
+        uri?.let { importExternalFileUri(it, autoPlaceIfEmpty = false) }
     }
 
     val lstOpener = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
@@ -315,6 +397,8 @@ fun NesterScreen() {
             Toast.makeText(context, "Сохранено для станка: $baseProgName.lst", Toast.LENGTH_SHORT).show()
         }
     }
+
+
     // === БЛОК 5: ОПЕРАЦИИ С ДЕТАЛЯМИ (ЗЕРКАЛО, УМНОЕ ДУБЛИРОВАНИЕ, ПОРЯДОК РЕЗКИ, МАГНИТ) ===
     fun toggleMirrorPart(idx: Int, axisX: Boolean) {
         if (idx !in placedParts.indices) return
@@ -699,7 +783,7 @@ fun NesterScreen() {
 
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 Button(onClick = { cadPicker.launch("*/*") }, contentPadding = PaddingValues(horizontal = 6.dp), modifier = Modifier.weight(1f)) {
-                    Text("+ DXF / SVG / DWG", maxLines = 1)
+                    Text("+ Чертёж (DXF/DWG/CDR)", maxLines = 1)
                 }
                 Button(onClick = { selectedTab = 2 }, contentPadding = PaddingValues(horizontal = 6.dp), modifier = Modifier.weight(1f)) {
                     Text("+ Конструктор", maxLines = 1)
