@@ -75,7 +75,7 @@ object NesterEngine {
         return true
     }
 
-    // === БЛОК 2: ШАБЛОНЫ КОНТУРОВ ПОД ЛЮБЫМ УГЛОМ (НАРУЖНЫЙ, ОТВЕРСТИЯ И ОКРУЖНОСТИ) ===
+       // === БЛОК 2: ШАБЛОНЫ КОНТУРОВ ПОД ЛЮБЫМ УГЛОМ С ОПТИМИЗАЦИЕЙ КОЛЛИЗИЙ ===
     private data class RotatedTemplate(
         val width: Double,
         val height: Double,
@@ -84,12 +84,35 @@ object NesterEngine {
         val circles: List<CircleMm>
     )
 
+    private fun simplifySegList(segs: List<SegMm>, maxSegs: Int = 36): List<SegMm> {
+        if (segs.size <= maxSegs) return segs
+        val step = (segs.size.toDouble() / maxSegs).coerceAtLeast(1.0)
+        val out = mutableListOf<SegMm>()
+        var idx = 0.0
+        var prevStart = segs.first().x1 to segs.first().y1
+        while (idx.toInt() < segs.size - 1) {
+            val nextIdx = (idx + step).toInt().coerceAtMost(segs.size - 1)
+            val endPt = segs[nextIdx].x2 to segs[nextIdx].y2
+            out.add(SegMm(prevStart.first, prevStart.second, endPt.first, endPt.second))
+            prevStart = endPt
+            idx += step
+        }
+        val last = segs.last()
+        if (hypot(last.x2 - prevStart.first, last.y2 - prevStart.second) > 0.05) {
+            out.add(SegMm(prevStart.first, prevStart.second, last.x2, last.y2))
+        }
+        return out
+    }
+
     private fun buildRotatedTemplate(part: DxfPart, rotDeg: Double): RotatedTemplate {
         val rad = Math.toRadians(rotDeg)
         val cosA = cos(rad)
         val sinA = sin(rad)
-        fun rotPt(lx: Double, ly: Double): Pair<Double, Double> =
-            (lx * cosA - ly * sinA) to (lx * sinA + ly * cosA)
+        fun rotPt(lx: Double, ly: Double): Pair<Double, Double> {
+            // Приводим декартову Y детали к экранной системе координат холста
+            val screenLy = part.height - ly
+            return (lx * cosA - screenLy * sinA) to (lx * sinA + screenLy * cosA)
+        }
 
         fun contourToSegs(c: DxfContour): List<SegMm> {
             val out = mutableListOf<SegMm>()
@@ -101,7 +124,7 @@ object NesterEngine {
                         out.add(SegMm(p1.first, p1.second, p2.first, p2.second))
                     }
                     is DxfEntity.Arc -> {
-                        val steps = if (e.isFullCircle) 24 else 8
+                        val steps = if (e.isFullCircle) 20 else 6
                         val sRad = Math.toRadians(e.startAngleDeg)
                         val sweep = if (e.isFullCircle) 360.0 else ((e.endAngleDeg - e.startAngleDeg + 360.0) % 360.0)
                         var prev = rotPt(e.center.x + e.radius * cos(sRad), e.center.y + e.radius * sin(sRad))
@@ -114,7 +137,7 @@ object NesterEngine {
                     }
                 }
             }
-            return out
+            return simplifySegList(out, 36)
         }
 
         val rawOuter = mutableListOf<SegMm>()
@@ -144,7 +167,7 @@ object NesterEngine {
         val maxX = corners.maxOf { it.first }
         val maxY = corners.maxOf { it.second }
 
-        val normOuter = rawOuter.map { SegMm(it.x1 - minX, it.y1 - minY, it.x2 - minX, it.y2 - minY) }
+        val normOuter = simplifySegList(rawOuter.map { SegMm(it.x1 - minX, it.y1 - minY, it.x2 - minX, it.y2 - minY) }, 36)
         val normHoles = rawHoles.map { h -> h.map { SegMm(it.x1 - minX, it.y1 - minY, it.x2 - minX, it.y2 - minY) } }
         val normCircles = rawCircles.map { CircleMm(it.cx - minX, it.cy - minY, it.r) }
 
@@ -156,7 +179,10 @@ object NesterEngine {
         val cosA = cos(rad)
         val sinA = sin(rad)
         val corners = listOf(0.0 to 0.0, part.width to 0.0, 0.0 to part.height, part.width to part.height)
-            .map { (lx, ly) -> (lx * cosA - ly * sinA) to (lx * sinA + ly * cosA) }
+            .map { (lx, ly) ->
+                val sly = part.height - ly
+                (lx * cosA - sly * sinA) to (lx * sinA + sly * cosA)
+            }
         val minX = corners.minOf { it.first }
         val minY = corners.minOf { it.second }
         return (boxX - minX) to (boxY - minY)
@@ -167,7 +193,7 @@ object NesterEngine {
         val cosA = cos(rad); val sinA = sin(rad)
         val mx = if (placed.mirrorX) -1.0 else 1.0; val my = if (placed.mirrorY) -1.0 else 1.0
         fun tr(lx: Double, ly: Double): Pair<Double, Double> {
-            val sx = lx * mx; val sy = ly * my
+            val sx = lx * mx; val sy = (placed.part.height - ly) * my
             return (placed.x + sx * cosA - sy * sinA) to (placed.y + sx * sinA + sy * cosA)
         }
         val segs = mutableListOf<SegMm>()
@@ -180,7 +206,7 @@ object NesterEngine {
                             segs.add(SegMm(p1.first, p1.second, p2.first, p2.second))
                         }
                         is DxfEntity.Arc -> {
-                            val steps = if (e.isFullCircle) 24 else 8
+                            val steps = if (e.isFullCircle) 20 else 6
                             val sRad = Math.toRadians(e.startAngleDeg)
                             val sweep = if (e.isFullCircle) 360.0 else ((e.endAngleDeg - e.startAngleDeg + 360.0) % 360.0)
                             var prev = tr(e.center.x + e.radius * cos(sRad), e.center.y + e.radius * sin(sRad))
@@ -195,7 +221,7 @@ object NesterEngine {
                 }
             }
         }
-        return segs
+        return simplifySegList(segs, 36)
     }
 
     // === БЛОК 3: ДВУХЭТАПНАЯ ПРОМЫШЛЕННАЯ РАСКЛАДКА (СЕТКА + ДОБОР + УКЛАДКА В КАРМАНЫ БЕЗ НАЕЗДА НА СТЕНКИ) ===
