@@ -9,10 +9,11 @@ android {
 
     defaultConfig {
         applicationId = "com.example.trumpfnester"
-        minSdk = 26
+        minSdk = 24
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        val runNumber = System.getenv("GITHUB_RUN_NUMBER")?.toIntOrNull() ?: 1
+        versionCode = runNumber
+        versionName = "1.$runNumber"
     }
 
     buildFeatures {
