@@ -458,7 +458,62 @@ object DxfParser {
         if (chain.size < 2) return false
         return hypot(chain.first().start.x - chain.last().end.x, chain.first().start.y - chain.last().end.y) <= tol
     }
+    private fun roundSharpCorners(chain: List<Seg>, radiusMm: Double = 0.20): List<Seg> {
+        if (chain.size < 2) return chain
+        val closed = isChainClosed(chain, 1.55)
+        val n = chain.size
+        val trimStart = DoubleArray(n)
+        val trimEnd = DoubleArray(n)
+        val cornerArcs = arrayOfNulls<Seg>(n)
 
+        for (i in 0 until n) {
+            val nextIdx = (i + 1) % n
+            if (!closed && nextIdx == 0) break
+            val s1 = chain[i]; val s2 = chain[nextIdx]
+            if (s1.isArc || s2.isArc) continue
+
+            val len1 = hypot(s1.end.x - s1.start.x, s1.end.y - s1.start.y)
+            val len2 = hypot(s2.end.x - s2.start.x, s2.end.y - s2.start.y)
+            if (len1 < radiusMm * 2.5 || len2 < radiusMm * 2.5) continue
+
+            val u1x = (s1.start.x - s1.end.x) / len1; val u1y = (s1.start.y - s1.end.y) / len1
+            val u2x = (s2.end.x - s2.start.x) / len2; val u2y = (s2.end.y - s2.start.y) / len2
+
+            val dot = (u1x * u2x + u1y * u2y).coerceIn(-1.0, 1.0)
+            val angle = acos(dot)
+            if (angle in 0.15..2.70) {
+                val halfAng = angle / 2.0
+                val tanDist = (radiusMm / tan(halfAng)).coerceAtMost(minOf(len1, len2) * 0.4)
+                val actualR = tanDist * tan(halfAng)
+                if (actualR >= 0.05) {
+                    trimEnd[i] = tanDist; trimStart[nextIdx] = tanDist
+                    val pArcStart = Point2D(s1.end.x + u1x * tanDist, s1.end.y + u1y * tanDist)
+                    val pArcEnd = Point2D(s2.start.x + u2x * tanDist, s2.start.y + u2y * tanDist)
+                    val bisX = u1x + u2x; val bisY = u1y + u2y
+                    val bisLen = hypot(bisX, bisY).takeIf { it > 1e-6 } ?: 1.0
+                    val distToCenter = actualR / sin(halfAng)
+                    val cx = s1.end.x + (bisX / bisLen) * distToCenter
+                    val cy = s1.end.y + (bisY / bisLen) * distToCenter
+                    val cross = (-u1x) * u2y - (-u1y) * u2x
+                    cornerArcs[i] = Seg(pArcStart, pArcEnd, isArc = true, center = Point2D(cx, cy), radius = actualR, ccw = cross > 0.0)
+                }
+            }
+        }
+
+        val out = mutableListOf<Seg>()
+        for (i in 0 until n) {
+            val s = chain[i]
+            if (s.isArc) out.add(s) else {
+                val len = hypot(s.end.x - s.start.x, s.end.y - s.start.y).takeIf { it > 1e-6 } ?: 1.0
+                val dx = (s.end.x - s.start.x) / len; val dy = (s.end.y - s.start.y) / len
+                val ns = Point2D(s.start.x + dx * trimStart[i], s.start.y + dy * trimStart[i])
+                val ne = Point2D(s.end.x - dx * trimEnd[i], s.end.y - dy * trimEnd[i])
+                if (hypot(ne.x - ns.x, ne.y - ns.y) > 0.01) out.add(Seg(ns, ne))
+            }
+            cornerArcs[i]?.let { out.add(it) }
+        }
+        return out
+    }
     // === БЛОК 6: РАСЧЁТ ГАБАРИТОВ КОНТУРА И СБОРКА ДЕТАЛИ DxfPart ===
     private data class BBox(val minX: Double, val minY: Double, val maxX: Double, val maxY: Double) {
         val width get() = maxX - minX
@@ -517,22 +572,21 @@ object DxfParser {
         }
         return buildPartsFromSegs(toSegs(cutEntities), toSegs(engraveEntities), fileName, quantity)
     }
-
     private fun buildPartsFromSegs(
         cutSegs: List<Seg>,
         engraveSegs: List<Seg>,
         fileName: String,
         quantity: Int
     ): List<DxfPart> {
-        val rawChains = chainSegs(cutSegs, 0.45)
+        val rawChains = chainSegs(cutSegs, 0.85)
         if (rawChains.isEmpty()) return emptyList()
-        val closedRaw = rawChains.filter { isChainClosed(it, 1.05) }
+        val closedRaw = rawChains.filter { isChainClosed(it, 1.55) }
         val filteredChains = if (closedRaw.isNotEmpty()) closedRaw else rawChains
         val chains = filteredChains
             .map { roundSharpCorners(it, 0.20) }
             .map { chain -> chain.map { it.toEntity() } }
 
-        val engraveChains = chainSegs(engraveSegs, 0.45)
+        val engraveChains = chainSegs(engraveSegs, 0.85)
             .map { chain -> chain.map { it.toEntity() } }
             .map { it to getBBox(it) }
 
@@ -578,5 +632,3 @@ object DxfParser {
         return resultParts
     }
 }
-
-
