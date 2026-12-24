@@ -270,7 +270,8 @@ fun SelectedPartControls(
         }
         Card(
             modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.secondaryContainer)
+            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF334155)),
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF1E293B))
         ) {
             Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(
@@ -284,18 +285,24 @@ fun SelectedPartControls(
                             "#%d %s (X:%.1f, Y:%.1f | %.0f°)",
                             selIdx + 1, sel.part.name, sel.x, sel.y, sel.rotationAngle
                         ),
+                        color = Color(0xFFF8FAFC),
                         style = MaterialTheme.typography.labelMedium,
                         modifier = Modifier.weight(1f)
                     )
                     TextButton(
                         onClick = { onSelectedIndicesChange(emptySet()) },
                         contentPadding = PaddingValues(horizontal = 6.dp)
-                    ) { Text("Снять выбор", style = MaterialTheme.typography.labelSmall) }
+                    ) { Text("Снять выбор", color = Color(0xFF38BDF8), style = MaterialTheme.typography.labelSmall) }
                 }
 
                 // Ряд 1: Ручной порядок резки детали в программе станка
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text("Порядок резки: #${selIdx + 1} из ${placedParts.size}", style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
+                    Text(
+                        text = "Очередь резки: #${selIdx + 1} из ${placedParts.size}",
+                        color = Color(0xFF94A3B8),
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.weight(1f)
+                    )
                     FilledTonalButton(
                         onClick = { onMoveCutOrder(selIdx, -1) },
                         enabled = selIdx > 0,
@@ -373,7 +380,8 @@ fun SelectedPartControls(
     } else {
         Card(
             modifier = Modifier.fillMaxWidth(),
-            colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.tertiaryContainer)
+            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF334155)),
+            colors = CardDefaults.cardColors(containerColor = Color(0xFF1E293B))
         ) {
             Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Row(
@@ -381,8 +389,8 @@ fun SelectedPartControls(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Выделено: ${validSel.size} шт. (тяните пальцем по листу)", style = MaterialTheme.typography.labelMedium)
-                    TextButton(onClick = { onSelectedIndicesChange(emptySet()) }) { Text("Снять") }
+                    Text("Выделено: ${validSel.size} шт. (тяните пальцем по листу)", color = Color(0xFFF8FAFC), style = MaterialTheme.typography.labelMedium)
+                    TextButton(onClick = { onSelectedIndicesChange(emptySet()) }) { Text("Снять", color = Color(0xFF38BDF8)) }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     FilledTonalButton(
@@ -406,6 +414,7 @@ fun SelectedPartControls(
         }
     }
 }
+
 // === БЛОК 4: ХОЛСТ ЛИСТА РАСКРОЯ И ОБРАБОТКА ЖЕСТОВ ===
 @Composable
 fun NestCanvasBox(
@@ -766,7 +775,7 @@ fun NestCanvasBox(
             }
     ) {
 
-        // === БЛОК 8: ОТРИСОВКА ЛИСТА, ДЕТАЛЕЙ И ДУГ ===
+        // === БЛОК 8: ОТРИСОВКА СТОЛА СТАНКА, КООРДИНАТНОЙ СЕТКИ (250 ММ), ДЕТАЛЕЙ И ДУГ ===
         Canvas(
             modifier = Modifier
                 .fillMaxSize()
@@ -779,14 +788,45 @@ fun NestCanvasBox(
                 )
         ) {
             val scale = minOf(size.width / sW, size.height / sH)
-            drawRect(color = Color.Gray, size = Size(sW * scale, sH * scale), style = Stroke(width = 2f / zoomScale))
+            val sheetWpx = sW * scale
+            val sheetHpx = sH * scale
+
+            // Тёмно-графитовый лист металла
+            drawRect(color = Color(0xFF0F172A), size = Size(sheetWpx, sheetHpx))
+
+            // Координатная сетка стола станка с шагом 250 мм
+            val gridStepMm = 250f
+            var gx = gridStepMm
+            while (gx < sW) {
+                drawLine(
+                    color = Color(0x2238BDF8),
+                    start = Offset(gx * scale, 0f),
+                    end = Offset(gx * scale, sheetHpx),
+                    strokeWidth = 1f / zoomScale
+                )
+                gx += gridStepMm
+            }
+            var gy = gridStepMm
+            while (gy < sH) {
+                drawLine(
+                    color = Color(0x2238BDF8),
+                    start = Offset(0f, gy * scale),
+                    end = Offset(sheetWpx, gy * scale),
+                    strokeWidth = 1f / zoomScale
+                )
+                gy += gridStepMm
+            }
+
+            // Контур листа и маркер нулевой точки станка (X0, Y0) в левом нижнем углу
+            drawRect(color = Color(0xFF38BDF8), size = Size(sheetWpx, sheetHpx), style = Stroke(width = 2.2f / zoomScale))
+            drawCircle(color = Color(0xFFFF1744), radius = 5f / zoomScale, center = Offset(0f, sheetHpx))
 
             val marginPx = (currentCfg.edgeMargin.toFloat() * scale)
-            if (marginPx > 0f && sW * scale > 2 * marginPx && sH * scale > 2 * marginPx) {
+            if (marginPx > 0f && sheetWpx > 2 * marginPx && sheetHpx > 2 * marginPx) {
                 drawRect(
-                    color = Color(0x55FF9800),
+                    color = Color(0x66F59E0B),
                     topLeft = Offset(marginPx, marginPx),
-                    size = Size((sW * scale) - 2 * marginPx, (sH * scale) - 2 * marginPx),
+                    size = Size(sheetWpx - 2 * marginPx, sheetHpx - 2 * marginPx),
                     style = Stroke(width = 1.5f / zoomScale)
                 )
             }
@@ -808,9 +848,9 @@ fun NestCanvasBox(
                     val strokeColor = when {
                         placed.isGridCut -> Color(0xFFFF5252)
                         isSelected && isDraggingOverlapping -> Color(0xFFFF1744)
-                        contour.isEngraving -> Color.Yellow
-                        isSelected -> Color(0xFFFF9800)
-                        else -> Color(0xFF00E676)
+                        contour.isEngraving -> Color(0xFFFACC15)
+                        isSelected -> Color(0xFFFB923C)
+                        else -> Color(0xFF10B981)
                     }
                     val dashEffect = if (placed.isGridCut) {
                         PathEffect.dashPathEffect(floatArrayOf(12f / zoomScale, 8f / zoomScale), 0f)
@@ -871,6 +911,7 @@ fun NestCanvasBox(
                             }
                         }
                     }
+
 
                     // === БЛОК 9: ОТРИСОВКА ВРЕЗОК, ТРАЕКТОРИИ РЕЗКИ (НОМЕРА И ПЕРЕХОДЫ) И МАГНИТА ===
                     if (showLeadIns && !placed.isGridCut && !contour.isEngraving && contour.entities.isNotEmpty()) {
@@ -958,7 +999,7 @@ fun NestCanvasBox(
             }
         }
 
-        // === БЛОК 10: ПАНЕЛЬ КНОПОК ИНСТРУМЕНТОВ В САМОМ НИЗУ ЭКРАНА ===
+          // === БЛОК 10: ПАНЕЛЬ КНОПОК ИНСТРУМЕНТОВ В САМОМ НИЗУ ХОЛСТА ===
         Column(
             modifier = Modifier.align(Alignment.BottomCenter).padding(6.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -967,11 +1008,11 @@ fun NestCanvasBox(
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                 SmallFloatingActionButton(
                     onClick = { onShowCutPathChange(!showCutPath) },
-                    containerColor = if (showCutPath) Color(0xFF00E5FF) else MaterialTheme.colorScheme.secondaryContainer
+                    containerColor = if (showCutPath) Color(0xFF38BDF8) else Color(0xCC1E293B)
                 ) {
                     Text(
                         text = "Траектория",
-                        color = if (showCutPath) Color.Black else MaterialTheme.colorScheme.onSecondaryContainer,
+                        color = if (showCutPath) Color(0xFF090D16) else Color(0xFFE2E8F0),
                         style = MaterialTheme.typography.labelSmall,
                         modifier = Modifier.padding(horizontal = 6.dp)
                     )
@@ -979,11 +1020,11 @@ fun NestCanvasBox(
 
                 SmallFloatingActionButton(
                     onClick = { onShowLeadInsChange(!showLeadIns) },
-                    containerColor = if (showLeadIns) Color(0xFF00E5FF) else MaterialTheme.colorScheme.secondaryContainer
+                    containerColor = if (showLeadIns) Color(0xFF38BDF8) else Color(0xCC1E293B)
                 ) {
                     Text(
                         text = "Врезки",
-                        color = if (showLeadIns) Color.Black else MaterialTheme.colorScheme.onSecondaryContainer,
+                        color = if (showLeadIns) Color(0xFF090D16) else Color(0xFFE2E8F0),
                         style = MaterialTheme.typography.labelSmall,
                         modifier = Modifier.padding(horizontal = 6.dp)
                     )
@@ -995,11 +1036,11 @@ fun NestCanvasBox(
                         onHatchTapModeChange(next)
                         if (next) { onBoxSelectModeChange(false); onMultiSelectTapModeChange(false); onContourEngraveModeChange(false) }
                     },
-                    containerColor = if (hatchTapMode) Color(0xFFFFD600) else MaterialTheme.colorScheme.secondaryContainer
+                    containerColor = if (hatchTapMode) Color(0xFFFACC15) else Color(0xCC1E293B)
                 ) {
                     Text(
                         text = "Штрих",
-                        color = if (hatchTapMode) Color.Black else MaterialTheme.colorScheme.onSecondaryContainer,
+                        color = if (hatchTapMode) Color(0xFF090D16) else Color(0xFFE2E8F0),
                         style = MaterialTheme.typography.labelSmall,
                         modifier = Modifier.padding(horizontal = 6.dp)
                     )
@@ -1011,11 +1052,11 @@ fun NestCanvasBox(
                         onContourEngraveModeChange(next)
                         if (next) { onBoxSelectModeChange(false); onMultiSelectTapModeChange(false); onHatchTapModeChange(false) }
                     },
-                    containerColor = if (contourEngraveMode) Color(0xFFFFD600) else MaterialTheme.colorScheme.secondaryContainer
+                    containerColor = if (contourEngraveMode) Color(0xFFFACC15) else Color(0xCC1E293B)
                 ) {
                     Text(
                         text = "Грав",
-                        color = if (contourEngraveMode) Color.Black else MaterialTheme.colorScheme.onSecondaryContainer,
+                        color = if (contourEngraveMode) Color(0xFF090D16) else Color(0xFFE2E8F0),
                         style = MaterialTheme.typography.labelSmall,
                         modifier = Modifier.padding(horizontal = 6.dp)
                     )
@@ -1029,8 +1070,15 @@ fun NestCanvasBox(
                         onBoxSelectModeChange(next)
                         if (next) { onMultiSelectTapModeChange(false); onHatchTapModeChange(false); onContourEngraveModeChange(false) }
                     },
-                    containerColor = if (boxSelectMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondaryContainer
-                ) { Text("Рамка", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 6.dp)) }
+                    containerColor = if (boxSelectMode) Color(0xFF10B981) else Color(0xCC1E293B)
+                ) {
+                    Text(
+                        text = "Рамка",
+                        color = if (boxSelectMode) Color(0xFF090D16) else Color(0xFFE2E8F0),
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.padding(horizontal = 6.dp)
+                    )
+                }
 
                 SmallFloatingActionButton(
                     onClick = {
@@ -1038,21 +1086,45 @@ fun NestCanvasBox(
                         onMultiSelectTapModeChange(next)
                         if (next) { onBoxSelectModeChange(false); onHatchTapModeChange(false); onContourEngraveModeChange(false) }
                     },
-                    containerColor = if (multiSelectTapMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.secondaryContainer
-                ) { Text("Мульти", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 6.dp)) }
+                    containerColor = if (multiSelectTapMode) Color(0xFF10B981) else Color(0xCC1E293B)
+                ) {
+                    Text(
+                        text = "Мульти",
+                        color = if (multiSelectTapMode) Color(0xFF090D16) else Color(0xFFE2E8F0),
+                        style = MaterialTheme.typography.labelSmall,
+                        modifier = Modifier.padding(horizontal = 6.dp)
+                    )
+                }
 
                 if (zoomScale > 1.05f) {
-                    SmallFloatingActionButton(onClick = { onZoomScaleChange(1f); onPanOffsetChange(Offset.Zero) }) {
-                        Text("${(zoomScale * 100).roundToInt()}%", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 6.dp))
+                    SmallFloatingActionButton(
+                        onClick = { onZoomScaleChange(1f); onPanOffsetChange(Offset.Zero) },
+                        containerColor = Color(0xCC1E293B)
+                    ) {
+                        Text(
+                            text = "${(zoomScale * 100).roundToInt()}%",
+                            color = Color(0xFF38BDF8),
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(horizontal = 6.dp)
+                        )
                     }
                 }
                 if (showExpandButton) {
-                    SmallFloatingActionButton(onClick = { onZoomScaleChange(1f); onPanOffsetChange(Offset.Zero); onOpenFullScreen() }) {
-                        Text("Экран", style = MaterialTheme.typography.labelSmall, modifier = Modifier.padding(horizontal = 6.dp))
+                    SmallFloatingActionButton(
+                        onClick = { onZoomScaleChange(1f); onPanOffsetChange(Offset.Zero); onOpenFullScreen() },
+                        containerColor = Color(0xFF38BDF8)
+                    ) {
+                        Text(
+                            text = "Экран",
+                            color = Color(0xFF090D16),
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(horizontal = 6.dp)
+                        )
                     }
                 }
             }
         }
+
 
         // === БЛОК 11: ВСПЛЫВАЮЩЕЕ МЕНЮ ПО ДОЛГОМУ НАЖАТИЮ НА ДЕТАЛЬ ===
         DropdownMenu(
