@@ -353,29 +353,29 @@ fun SelectedPartControls(
                     ) { Text("Копия", maxLines = 1) }
                 }
 
-                // Ряд 3: Зеркало, Магнит и Удаление
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                // Ряд 3: Зеркало X/Y, Магнит и Удаление
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                     FilterChip(
                         selected = sel.mirrorX,
                         onClick = { onToggleMirror(selIdx, true) },
-                        label = { Text("Зерк. X", maxLines = 1) },
+                        label = { Text("Зерк. X", maxLines = 1, style = MaterialTheme.typography.labelSmall) },
                         modifier = Modifier.weight(1f)
                     )
                     FilterChip(
                         selected = sel.mirrorY,
                         onClick = { onToggleMirror(selIdx, false) },
-                        label = { Text("Зерк. Y", maxLines = 1) },
+                        label = { Text("Зерк. Y", maxLines = 1, style = MaterialTheme.typography.labelSmall) },
                         modifier = Modifier.weight(1f)
                     )
                     FilledTonalButton(
                         onClick = onOpenSnapDialog,
-                        contentPadding = PaddingValues(horizontal = 8.dp)
-                    ) { Text("Магнит (мм)", maxLines = 1) }
+                        contentPadding = PaddingValues(horizontal = 6.dp)
+                    ) { Text("Магнит", maxLines = 1, style = MaterialTheme.typography.labelSmall) }
                     Button(
                         onClick = { onRequestDeletePart(selIdx) },
                         colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                        contentPadding = PaddingValues(horizontal = 10.dp)
-                    ) { Text("Удалить", maxLines = 1) }
+                        contentPadding = PaddingValues(horizontal = 8.dp)
+                    ) { Text("Удалить", maxLines = 1, style = MaterialTheme.typography.labelSmall) }
                 }
             }
         }
@@ -391,7 +391,7 @@ fun SelectedPartControls(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    Text("Выделено: ${validSel.size} шт. (тяните пальцем по листу)", color = Color(0xFFF8FAFC), style = MaterialTheme.typography.labelMedium)
+                    Text("Выделено: ${validSel.size} шт.", color = Color(0xFFF8FAFC), style = MaterialTheme.typography.labelMedium)
                     TextButton(onClick = { onSelectedIndicesChange(emptySet()) }) { Text("Снять", color = Color(0xFF38BDF8)) }
                 }
                 Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -416,6 +416,7 @@ fun SelectedPartControls(
         }
     }
 }
+
 
 // === БЛОК 4: ХОЛСТ ЛИСТА РАСКРОЯ И ОБРАБОТКА ЖЕСТОВ ===
 @Composable
@@ -502,78 +503,65 @@ fun NestCanvasBox(
                         selectionBoxEnd = Offset(startSheetX, startSheetY)
                     }
 
-                    // === БЛОК 5: ПРОВЕРКА ЗАЗОРА >= 1 ММ И СВОБОДНОЕ ПЕРЕТАСКИВАНИЕ ЧЕРЕЗ ДЕТАЛИ ===
-                    fun extractSegsForCheck(p: PlacedPart): List<Pair<Point2D, Point2D>> {
-                        val rad = Math.toRadians(p.rotationAngle)
-                        val cosA = cos(rad); val sinA = sin(rad)
-                        val mx = if (p.mirrorX) -1.0 else 1.0; val my = if (p.mirrorY) -1.0 else 1.0
-                        fun tr(lx: Double, ly: Double): Point2D {
-                            val sx = lx * mx; val sy = ly * my
-                            return Point2D(p.x + sx * cosA - sy * sinA, p.y + sx * sinA + sy * cosA)
-                        }
-                        val out = mutableListOf<Pair<Point2D, Point2D>>()
-                        p.part.contours.forEach { c ->
-                            if (!c.isHole && !c.isEngraving) {
-                                c.entities.forEach { e ->
-                                    when (e) {
-                                        is DxfEntity.Line -> out.add(tr(e.start.x, e.start.y) to tr(e.end.x, e.end.y))
-                                        is DxfEntity.Arc -> {
-                                            val steps = if (e.isFullCircle) 16 else 6
-                                            val sRad = Math.toRadians(e.startAngleDeg)
-                                            val sweep = if (e.isFullCircle) 360.0 else ((e.endAngleDeg - e.startAngleDeg + 360.0) % 360.0)
-                                            var prev = tr(e.center.x + e.radius * cos(sRad), e.center.y + e.radius * sin(sRad))
-                                            for (st in 1..steps) {
-                                                val ang = sRad + Math.toRadians(sweep * st / steps)
-                                                val cur = tr(e.center.x + e.radius * cos(ang), e.center.y + e.radius * sin(ang))
-                                                out.add(prev to cur)
-                                                prev = cur
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        return out
-                    }
+   // === БЛОК 5: ОБЪЯВЛЕНИЕ ХОЛСТА РАСКРОЯ И ЛОКАЛЬНОГО СОСТОЯНИЯ ЖЕСТОВ ===
+@Composable
+fun NestCanvasBox(
+    modifier: Modifier,
+    showExpandButton: Boolean,
+    sW: Float,
+    sH: Float,
+    currentCfg: SheetConfig,
+    placedParts: List<PlacedPart>,
+    onPlacedPartsChange: (List<PlacedPart>) -> Unit,
+    selectedIndices: Set<Int>,
+    onSelectedIndicesChange: (Set<Int>) -> Unit,
+    multiSelectTapMode: Boolean,
+    onMultiSelectTapModeChange: (Boolean) -> Unit,
+    boxSelectMode: Boolean,
+    onBoxSelectModeChange: (Boolean) -> Unit,
+    hatchTapMode: Boolean,
+    onHatchTapModeChange: (Boolean) -> Unit,
+    contourEngraveMode: Boolean,
+    onContourEngraveModeChange: (Boolean) -> Unit,
+    movePartsMode: Boolean = false,
+    onMovePartsModeChange: (Boolean) -> Unit = {},
+    showLeadIns: Boolean,
+    onShowLeadInsChange: (Boolean) -> Unit,
+    showCutPath: Boolean,
+    onShowCutPathChange: (Boolean) -> Unit,
+    zoomScale: Float,
+    onZoomScaleChange: (Float) -> Unit,
+    panOffset: Offset,
+    onPanOffsetChange: (Offset) -> Unit,
+    onOpenFullScreen: () -> Unit,
+    onOpenSnapDialog: () -> Unit,
+    onDuplicateSelected: () -> Unit,
+    onRequestDeletePart: (Int) -> Unit
+) {
+    val curParts by rememberUpdatedState(placedParts)
+    val curSelected by rememberUpdatedState(selectedIndices)
+    val curBoxMode by rememberUpdatedState(boxSelectMode)
+    val curMultiMode by rememberUpdatedState(multiSelectTapMode)
+    val curHatchMode by rememberUpdatedState(hatchTapMode)
+    val curEngraveMode by rememberUpdatedState(contourEngraveMode)
+    val curMoveMode by rememberUpdatedState(movePartsMode)
+    val curIsFullScreen by rememberUpdatedState(!showExpandButton)
+    val curZoom by rememberUpdatedState(zoomScale)
+    val curPan by rememberUpdatedState(panOffset)
 
-                    fun segDistMm(a: Pair<Point2D, Point2D>, b: Pair<Point2D, Point2D>): Double {
-                        fun ptSeg(px: Double, py: Double, s: Pair<Point2D, Point2D>): Double {
-                            val dx = s.second.x - s.first.x; val dy = s.second.y - s.first.y
-                            val l2 = dx * dx + dy * dy
-                            if (l2 < 1e-9) return hypot(px - s.first.x, py - s.first.y)
-                            val t = (((px - s.first.x) * dx + (py - s.first.y) * dy) / l2).coerceIn(0.0, 1.0)
-                            return hypot(px - (s.first.x + t * dx), py - (s.first.y + t * dy))
-                        }
-                        fun ccw(ax: Double, ay: Double, bx: Double, by: Double, cx: Double, cy: Double) =
-                            (cy - ay) * (bx - ax) > (by - ay) * (cx - ax)
-                        val cross = (ccw(a.first.x, a.first.y, b.first.x, b.first.y, b.second.x, b.second.y) !=
-                            ccw(a.second.x, a.second.y, b.first.x, b.first.y, b.second.x, b.second.y)) &&
-                            (ccw(a.first.x, a.first.y, a.second.x, a.second.y, b.first.x, b.first.y) !=
-                            ccw(a.first.x, a.first.y, a.second.x, a.second.y, b.second.x, b.second.y))
-                        if (cross) return 0.0
-                        return minOf(ptSeg(a.first.x, a.first.y, b), ptSeg(a.second.x, a.second.y, b), ptSeg(b.first.x, b.first.y, a), ptSeg(b.second.x, b.second.y, a))
-                    }
+    var selectionStartPx by remember { mutableStateOf<Offset?>(null) }
+    var selectionEndPx by remember { mutableStateOf<Offset?>(null) }
+    var isDraggingOverlapping by remember { mutableStateOf(false) }
 
-                    fun hasCollisionOrUnder1Mm(list: List<PlacedPart>, moving: Set<Int>): Boolean {
-                        val staticIndices = list.indices.filter { it !in moving && !list[it].isGridCut }
-                        if (staticIndices.isEmpty()) return false
-                        val staticData = staticIndices.map { getPartBoundsMm(list[it]) to extractSegsForCheck(list[it]) }
-                        for (mIdx in moving) {
-                            if (mIdx !in list.indices || list[mIdx].isGridCut) continue
-                            val mb = getPartBoundsMm(list[mIdx])
-                            val mSegs = extractSegsForCheck(list[mIdx])
-                            for ((sb, sSegs) in staticData) {
-                                if (!(mb[2] + 1.0 <= sb[0] || sb[2] + 1.0 <= mb[0] || mb[3] + 1.0 <= sb[1] || sb[3] + 1.0 <= mb[1])) {
-                                    for (s1 in mSegs) {
-                                        for (s2 in sSegs) {
-                                            if (segDistMm(s1, s2) < 1.0 - 0.01) return true
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        return false
-                    }
+    BoxWithConstraints(modifier = modifier.clipToBounds().background(Color(0xFF090D16))) {
+        val boxW = constraints.maxWidth.toFloat().coerceAtLeast(1f)
+        val boxH = constraints.maxHeight.toFloat().coerceAtLeast(1f)
+        val baseScale = minOf(boxW / sW, boxH / sH)
+
+        fun screenToSheet(pos: Offset): Offset = Offset(
+            ((pos.x - curPan.x) / (curZoom * baseScale)),
+            ((pos.y - curPan.y) / (curZoom * baseScale))
+        )
 
                     // === БЛОК 6: ЦИКЛ ВЕДЕНИЯ ПАЛЬЦЕМ И ПРОВЕРКА ПРИ ОТПУСКАНИИ ===
                     do {
@@ -722,60 +710,102 @@ fun NestCanvasBox(
                     }
                     isDraggingOverlapping = false
 
-                    // === БЛОК 7: ОДИНОЧНЫЕ НАЖАТИЯ, ВЫДЕЛЕНИЕ РАМКОЙ, ШТРИХОВКА И ГРАВИРОВКА ===
-                    snapTargetMm = null
-
-                    if (boxSelectMode && selectionBoxStart != null && selectionBoxEnd != null) {
-                        val s1 = selectionBoxStart!!
-                        val s2 = selectionBoxEnd!!
-                        val rx1 = minOf(s1.x, s2.x); val rx2 = maxOf(s1.x, s2.x)
-                        val ry1 = minOf(s1.y, s2.y); val ry2 = maxOf(s1.y, s2.y)
-                        val inside = latestPlacedParts.indices.filter { idx ->
-                            !latestPlacedParts[idx].isGridCut && run {
-                                val b = getPartBoundsMm(latestPlacedParts[idx])
-                                val cx = (b[0] + b[2]) / 2.0
-                                val cy = (b[1] + b[3]) / 2.0
-                                cx in rx1..rx2 && cy in ry1..ry2
-                            }
-                        }.toSet()
-                        onSelectedIndicesChange(inside)
-                        selectionBoxStart = null
-                        selectionBoxEnd = null
-                        onBoxSelectModeChange(false)
-                    } else if (!moved && !isMultiTouch && !longPressTriggered) {
-                        val now = System.currentTimeMillis()
-                        if (hitIdx != -1) {
-                            if (hatchTapMode) {
-                                val updatedPart = toggleHatchAtPoint(latestPlacedParts[hitIdx], startSheetX.toDouble(), startSheetY.toDouble(), stepMm = 0.5)
-                                val targetName = updatedPart.part.name
-                                onPlacedPartsChange(latestPlacedParts.map { p ->
-                                    if (!p.isGridCut && p.part.name == targetName) p.copy(part = updatedPart.part) else p
-                                })
-                            } else if (contourEngraveMode) {
-                                val updatedPart = toggleContourEngravingAtPoint(latestPlacedParts[hitIdx], startSheetX.toDouble(), startSheetY.toDouble())
-                                val targetName = updatedPart.part.name
-                                onPlacedPartsChange(latestPlacedParts.map { p ->
-                                    if (!p.isGridCut && p.part.name == targetName) p.copy(part = updatedPart.part) else p
-                                })
-                            } else if (multiSelectTapMode) {
-                                onSelectedIndicesChange(
-                                    if (hitIdx in latestSelectedIndices) latestSelectedIndices - hitIdx else latestSelectedIndices + hitIdx
-                                )
-                            } else {
-                                onSelectedIndicesChange(setOf(hitIdx))
-                            }
+              // === БЛОК 7: ЖЕСТ ПЕРЕТАСКИВАНИЯ (ТОЛЬКО ПРИ АКТИВНОМ ПЕРЕКЛЮЧАТЕЛЕ В ПОЛНОМ ЭКРАНЕ), РАМКИ И ЗУМА ===
+        val dragModifier = Modifier.pointerInput(sW, sH, boxW, boxH) {
+            awaitEachGesture {
+                val firstDown = awaitFirstDown(requireUnconsumed = false)
+                val startPos = firstDown.position
+                val isDraggingBox = curBoxMode
+                // Перетаскивание деталей пальцем разрешено ТОЛЬКО в увеличенном режиме И при включённом переключателе «Двигать»
+                val canDragSelected = !isDraggingBox && curIsFullScreen && curMoveMode && curSelected.isNotEmpty()
+                if (isDraggingBox) {
+                    selectionStartPx = startPos; selectionEndPx = startPos
+                }
+                var multiTouched = false
+                do {
+                    val event = awaitPointerEvent()
+                    val pressed = event.changes.filter { it.pressed }
+                    if (pressed.size >= 2) {
+                        multiTouched = true
+                        selectionStartPx = null; selectionEndPx = null
+                        val zoomChange = event.calculateZoom()
+                        val panChange = event.calculatePan()
+                        val centroid = event.calculateCentroid(useCurrent = false)
+                        val oldZ = curZoom
+                        val newZ = (oldZ * zoomChange).coerceIn(1f, 8f)
+                        if (newZ <= 1.02f) {
+                            onZoomScaleChange(1f); onPanOffsetChange(Offset.Zero)
                         } else {
-                            if (!multiSelectTapMode && !hatchTapMode && !contourEngraveMode) onSelectedIndicesChange(emptySet())
-                            if (now - lastTapTimeMs < 300L) {
-                                onZoomScaleChange(1f)
-                                onPanOffsetChange(Offset.Zero)
+                            val zFactor = newZ / oldZ
+                            val maxPanX = 0f
+                            val minPanX = (boxW - sW * baseScale * newZ).coerceAtMost(0f)
+                            val maxPanY = 0f
+                            val minPanY = (boxH - sH * baseScale * newZ).coerceAtMost(0f)
+                            val rawX = (curPan.x - centroid.x) * zFactor + centroid.x + panChange.x
+                            val rawY = (curPan.y - centroid.y) * zFactor + centroid.y + panChange.y
+                            onZoomScaleChange(newZ)
+                            onPanOffsetChange(Offset(rawX.coerceIn(minPanX, maxPanX), rawY.coerceIn(minPanY, maxPanY)))
+                        }
+                        event.changes.forEach { it.consume() }
+                    } else if (pressed.size == 1 && !multiTouched) {
+                        val ch = pressed.first()
+                        val delta = ch.positionChange()
+                        if (delta != Offset.Zero) {
+                            if (isDraggingBox) {
+                                selectionEndPx = ch.position; ch.consume()
+                            } else if (canDragSelected) {
+                                val dxMm = delta.x / (curZoom * baseScale)
+                                val dyMm = delta.y / (curZoom * baseScale)
+                                val selList = curSelected.filter { it in curParts.indices }
+                                if (selList.isNotEmpty()) {
+                                    val updated = curParts.toMutableList()
+                                    selList.forEach { idx ->
+                                        val p = updated[idx]
+                                        updated[idx] = p.copy(
+                                            x = (p.x + dxMm).coerceIn(0.0, sW.toDouble()),
+                                            y = (p.y + dyMm).coerceIn(0.0, sH.toDouble())
+                                        )
+                                    }
+                                    isDraggingOverlapping = checkSelectionOverlap(updated, selList.toSet(), currentCfg.partSpacing)
+                                    onPlacedPartsChange(updated)
+                                    ch.consume()
+                                }
+                            } else if (curZoom > 1.02f) {
+                                val maxPanX = 0f
+                                val minPanX = (boxW - sW * baseScale * curZoom).coerceAtMost(0f)
+                                val maxPanY = 0f
+                                val minPanY = (boxH - sH * baseScale * curZoom).coerceAtMost(0f)
+                                onPanOffsetChange(
+                                    Offset(
+                                        (curPan.x + delta.x).coerceIn(minPanX, maxPanX),
+                                        (curPan.y + delta.y).coerceIn(minPanY, maxPanY)
+                                    )
+                                )
+                                ch.consume()
                             }
                         }
-                        lastTapTimeMs = now
                     }
+                } while (event.changes.any { it.pressed })
+
+                isDraggingOverlapping = false
+                val sPx = selectionStartPx; val ePx = selectionEndPx
+                if (isDraggingBox && sPx != null && ePx != null) {
+                    val p1 = screenToSheet(sPx); val p2 = screenToSheet(ePx)
+                    val rx1 = minOf(p1.x, p2.x).toDouble(); val ry1 = minOf(p1.y, p2.y).toDouble()
+                    val rx2 = maxOf(p1.x, p2.x).toDouble(); val ry2 = maxOf(p1.y, p2.y).toDouble()
+                    if (rx2 - rx1 > 3.0 && ry2 - ry1 > 3.0) {
+                        val inside = curParts.indices.filter { i ->
+                            val b = getPartBoundsMm(curParts[i])
+                            b[0] >= rx1 && b[2] <= rx2 && b[1] >= ry1 && b[3] <= ry2
+                        }.toSet()
+                        onSelectedIndicesChange(inside)
+                    }
+                    onBoxSelectModeChange(false)
                 }
+                selectionStartPx = null; selectionEndPx = null
             }
-    ) {
+        }
+
 
         // === БЛОК 8: ОТРИСОВКА СТОЛА СТАНКА, КООРДИНАТНОЙ СЕТКИ (250 ММ), ДЕТАЛЕЙ И ДУГ ===
         Canvas(
@@ -1006,7 +1036,7 @@ fun NestCanvasBox(
             }
         }
 
-          // === БЛОК 10: ПАНЕЛЬ КНОПОК ИНСТРУМЕНТОВ В САМОМ НИЗУ ХОЛСТА ===
+        // === БЛОК 10: ПАНЕЛЬ КНОПОК ИНСТРУМЕНТОВ В САМОМ НИЗУ ХОЛСТА ===
         Column(
             modifier = Modifier.align(Alignment.BottomCenter).padding(6.dp),
             horizontalAlignment = Alignment.CenterHorizontally,
@@ -1041,7 +1071,10 @@ fun NestCanvasBox(
                     onClick = {
                         val next = !hatchTapMode
                         onHatchTapModeChange(next)
-                        if (next) { onBoxSelectModeChange(false); onMultiSelectTapModeChange(false); onContourEngraveModeChange(false) }
+                        if (next) {
+                            onBoxSelectModeChange(false); onMultiSelectTapModeChange(false)
+                            onContourEngraveModeChange(false); onMovePartsModeChange(false)
+                        }
                     },
                     containerColor = if (hatchTapMode) Color(0xFFFACC15) else Color(0xCC1E293B)
                 ) {
@@ -1057,7 +1090,10 @@ fun NestCanvasBox(
                     onClick = {
                         val next = !contourEngraveMode
                         onContourEngraveModeChange(next)
-                        if (next) { onBoxSelectModeChange(false); onMultiSelectTapModeChange(false); onHatchTapModeChange(false) }
+                        if (next) {
+                            onBoxSelectModeChange(false); onMultiSelectTapModeChange(false)
+                            onHatchTapModeChange(false); onMovePartsModeChange(false)
+                        }
                     },
                     containerColor = if (contourEngraveMode) Color(0xFFFACC15) else Color(0xCC1E293B)
                 ) {
@@ -1071,11 +1107,36 @@ fun NestCanvasBox(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                // Переключатель «Двигать детали» доступен ТОЛЬКО в увеличенном полноэкранном режиме
+                if (!showExpandButton) {
+                    SmallFloatingActionButton(
+                        onClick = {
+                            val next = !movePartsMode
+                            onMovePartsModeChange(next)
+                            if (next) {
+                                onBoxSelectModeChange(false); onMultiSelectTapModeChange(false)
+                                onHatchTapModeChange(false); onContourEngraveModeChange(false)
+                            }
+                        },
+                        containerColor = if (movePartsMode) Color(0xFFFB923C) else Color(0xCC1E293B)
+                    ) {
+                        Text(
+                            text = if (movePartsMode) "Двигать: ВКЛ" else "Двигать",
+                            color = if (movePartsMode) Color(0xFF090D16) else Color(0xFFE2E8F0),
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.padding(horizontal = 6.dp)
+                        )
+                    }
+                }
+
                 SmallFloatingActionButton(
                     onClick = {
                         val next = !boxSelectMode
                         onBoxSelectModeChange(next)
-                        if (next) { onMultiSelectTapModeChange(false); onHatchTapModeChange(false); onContourEngraveModeChange(false) }
+                        if (next) {
+                            onMultiSelectTapModeChange(false); onHatchTapModeChange(false)
+                            onContourEngraveModeChange(false); onMovePartsModeChange(false)
+                        }
                     },
                     containerColor = if (boxSelectMode) Color(0xFF10B981) else Color(0xCC1E293B)
                 ) {
@@ -1091,7 +1152,10 @@ fun NestCanvasBox(
                     onClick = {
                         val next = !multiSelectTapMode
                         onMultiSelectTapModeChange(next)
-                        if (next) { onBoxSelectModeChange(false); onHatchTapModeChange(false); onContourEngraveModeChange(false) }
+                        if (next) {
+                            onBoxSelectModeChange(false); onHatchTapModeChange(false)
+                            onContourEngraveModeChange(false); onMovePartsModeChange(false)
+                        }
                     },
                     containerColor = if (multiSelectTapMode) Color(0xFF10B981) else Color(0xCC1E293B)
                 ) {
@@ -1131,7 +1195,6 @@ fun NestCanvasBox(
                 }
             }
         }
-
 
         // === БЛОК 11: ВСПЛЫВАЮЩЕЕ МЕНЮ ПО ДОЛГОМУ НАЖАТИЮ НА ДЕТАЛЬ ===
         DropdownMenu(
