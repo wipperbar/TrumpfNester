@@ -1,5 +1,6 @@
 package com.example.trumpfnester
 
+import android.content.Intent
 import android.net.Uri
 import android.os.Bundle
 import android.provider.OpenableColumns
@@ -8,8 +9,11 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -17,6 +21,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
@@ -24,6 +30,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.util.Locale
 
+// === БЛОК 1: ТОЧКА ВХОДА ПРИЛОЖЕНИЯ И ВЕРСИЯ ===
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -39,10 +46,23 @@ class MainActivity : ComponentActivity() {
 @Composable
 fun NesterScreen() {
     val context = LocalContext.current
+    val appVersionName = remember {
+        try {
+            @Suppress("DEPRECATION")
+            context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "1.0"
+        } catch (_: Exception) {
+            "1.0"
+        }
+    }
+
     var selectedTab by remember { mutableIntStateOf(0) }
     var loadedLstFileName by remember { mutableStateOf<String?>(null) }
     var rawLstCodeText by remember { mutableStateOf("") }
 
+    var showHelpMenu by remember { mutableStateOf(false) }
+    var showAboutDialog by remember { mutableStateOf(false) }
+    var showLicenseDialog by remember { mutableStateOf(false) }
+    // === БЛОК 2: СОСТОЯНИЯ ПАРАМЕТРОВ ЛИСТА, ТЕХНОЛОГИИ И ХОЛСТА ===
     var selectedMetal by remember { mutableStateOf(MetalType.BLACK_STEEL) }
     var sheetW by remember { mutableStateOf("2500") }
     var sheetH by remember { mutableStateOf("1250") }
@@ -50,6 +70,7 @@ fun NesterScreen() {
     var thicknessMenuExpanded by remember { mutableStateOf(false) }
     var edgeMargin by remember { mutableStateOf("10") }
     var partSpacing by remember { mutableStateOf("5") }
+
     var showTechSettings by remember { mutableStateOf(false) }
     var kerfCorrection by remember { mutableStateOf(false) }
     var filmEvaporation by remember { mutableStateOf(false) }
@@ -101,6 +122,7 @@ fun NesterScreen() {
     var showDeleteChoiceDialog by remember { mutableStateOf(false) }
     var deleteTargetPartIndex by remember { mutableIntStateOf(-1) }
     var generatedPartForDxf by remember { mutableStateOf<DxfPart?>(null) }
+    // === БЛОК 3: ИСТОРИЯ ОТМЕНЫ ДЕЙСТВИЙ И ФОНОВЫЙ ЗАПУСК РАСКЛАДКИ ===
     fun applyPlacedPartsWithHistory(next: List<PlacedPart>) {
         if (next != placedParts) {
             undoStack = (undoStack + listOf(placedParts)).takeLast(30)
@@ -192,6 +214,7 @@ fun NesterScreen() {
     LaunchedEffect(currentCfg, placedParts) {
         rawLstCodeText = ""
     }
+    // === БЛОК 4: ФАЙЛОВЫЕ ДИАЛОГИ ИМПОРТА И ЭКСПОРТА ===
     val cadPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri: Uri? ->
         uri?.let {
             var realName = "part_${libraryParts.size + 1}.dxf"
@@ -289,6 +312,7 @@ fun NesterScreen() {
             Toast.makeText(context, "Сохранено для станка: $baseProgName.lst", Toast.LENGTH_SHORT).show()
         }
     }
+    // === БЛОК 5: ОПЕРАЦИИ С ДЕТАЛЯМИ (ЗЕРКАЛО, ДУБЛИРОВАНИЕ, МАГНИТ) ===
     fun toggleMirrorPart(idx: Int, axisX: Boolean) {
         if (idx !in placedParts.indices) return
         val cur = placedParts[idx]
@@ -365,6 +389,7 @@ fun NesterScreen() {
         }
         applyPlacedPartsWithHistory(mut)
     }
+    // === БЛОК 6: ШАПКА ПРОГРАММЫ, МЕНЮ (?) В КРУГЕ И ПАРАМЕТРЫ МЕТАЛЛА ===
     if (selectedTab == 0 || selectedTab == 1) {
         Column(
             modifier = Modifier
@@ -379,12 +404,45 @@ fun NesterScreen() {
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 Column(modifier = Modifier.weight(1f)) {
-                    Text("TRUMPF TruLaser 3030 (3200 Вт)", style = MaterialTheme.typography.titleLarge)
-                    Text("Автор: Василий Трумпф", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.secondary)
+                    Text("YVS Trumpf Laser Nester", style = MaterialTheme.typography.titleLarge)
+                    Text("TRUMPF TruLaser 3030 (3200 Вт)", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.secondary)
                 }
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    FilledTonalButton(onClick = { undoAction() }, enabled = undoStack.isNotEmpty(), contentPadding = PaddingValues(horizontal = 10.dp)) { Text("↶") }
-                    FilledTonalButton(onClick = { redoAction() }, enabled = redoStack.isNotEmpty(), contentPadding = PaddingValues(horizontal = 10.dp)) { Text("↷") }
+                Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                    FilledTonalButton(onClick = { undoAction() }, enabled = undoStack.isNotEmpty(), contentPadding = PaddingValues(horizontal = 8.dp)) { Text("↶") }
+                    FilledTonalButton(onClick = { redoAction() }, enabled = redoStack.isNotEmpty(), contentPadding = PaddingValues(horizontal = 8.dp)) { Text("↷") }
+                    Box {
+                        OutlinedIconButton(
+                            onClick = { showHelpMenu = true },
+                            shape = CircleShape,
+                            border = BorderStroke(1.5.dp, MaterialTheme.colorScheme.primary),
+                            modifier = Modifier.size(34.dp)
+                        ) {
+                            Text("?", fontWeight = FontWeight.Bold, color = MaterialTheme.colorScheme.primary)
+                        }
+                        DropdownMenu(expanded = showHelpMenu, onDismissRequest = { showHelpMenu = false }) {
+                            DropdownMenuItem(
+                                text = { Text("Настройки") },
+                                onClick = {
+                                    showHelpMenu = false
+                                    showTechSettings = !showTechSettings
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("О программе") },
+                                onClick = {
+                                    showHelpMenu = false
+                                    showAboutDialog = true
+                                }
+                            )
+                            DropdownMenuItem(
+                                text = { Text("Лицензия") },
+                                onClick = {
+                                    showHelpMenu = false
+                                    showLicenseDialog = true
+                                }
+                            )
+                        }
+                    }
                 }
             }
 
@@ -507,6 +565,7 @@ fun NesterScreen() {
                 style = MaterialTheme.typography.bodySmall,
                 color = MaterialTheme.colorScheme.primary
             )
+            // === БЛОК 7: НАСТРОЙКИ ТЕХНОЛОГИИ, ГАБАРИТЫ ЛИСТА И РАЗДЕЛЕНИЕ РЕШЁТКИ ===
             OutlinedButton(onClick = { showTechSettings = !showTechSettings }, modifier = Modifier.fillMaxWidth()) {
                 Text(if (showTechSettings) "▲ Скрыть настройки технологии и раскроя" else "▼ Настройки технологии, загрузки и раскроя")
             }
@@ -643,6 +702,7 @@ fun NesterScreen() {
                     contentPadding = PaddingValues(horizontal = 6.dp)
                 ) { Text("Очистить лист", maxLines = 1) }
             }
+            // === БЛОК 8: БИБЛИОТЕКА ДЕТАЛЕЙ И ВЫГРУЗКА .LST ===
             if (libraryParts.isNotEmpty()) {
                 Card(
                     modifier = Modifier.fillMaxWidth(),
@@ -759,6 +819,7 @@ fun NesterScreen() {
                 Text(if (isNestingRunning) "Выполняется раскладка..." else "Выгрузить .LST ($placedReal дет. на листе)")
             }
 
+            // === БЛОК 9: СЧЁТЧИК ВМЕСТИМОСТИ, ХОЛСТ РАСКРОЯ И КАРТОЧКА СТАТИСТИКИ ===
             val placedRealCount = placedParts.count { !it.isGridCut }
             if (placedRealCount > 0 || unplacedPartsCount > 0) {
                 Text(
@@ -856,6 +917,59 @@ fun NesterScreen() {
         }
     }
 
+    // === БЛОК 10: ДИАЛОГИ (О ПРОГРАММЕ, ЛИЦЕНЗИЯ, МАГНИТ И УДАЛЕНИЕ) ===
+    if (showAboutDialog) {
+        AlertDialog(
+            onDismissRequest = { showAboutDialog = false },
+            title = { Text("О программе") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text("YVS Trumpf Laser Nester (YVS TLN)", fontWeight = FontWeight.Bold)
+                    Text("Версия программы: $appVersionName", style = MaterialTheme.typography.bodyMedium)
+                    Text("Назначение: раскрой листового металла и генерация управляющих программ .LST для станков TRUMPF TruLaser 3030.", style = MaterialTheme.typography.bodySmall)
+                    HorizontalDivider()
+                    Text("Разработчик: YV Code Logic Lab", fontWeight = FontWeight.Medium)
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("Контакты: ", style = MaterialTheme.typography.bodyMedium)
+                        Text(
+                            text = "wipperbar@gmail.com",
+                            color = MaterialTheme.colorScheme.primary,
+                            textDecoration = TextDecoration.Underline,
+                            style = MaterialTheme.typography.bodyMedium,
+                            modifier = Modifier.clickable {
+                                val mailIntent = Intent(Intent.ACTION_SENDTO, Uri.parse("mailto:wipperbar@gmail.com"))
+                                runCatching { context.startActivity(mailIntent) }
+                            }
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showAboutDialog = false }) { Text("Закрыть") }
+            }
+        )
+    }
+
+    if (showLicenseDialog) {
+        AlertDialog(
+            onDismissRequest = { showLicenseDialog = false },
+            title = { Text("Лицензионное соглашение") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("YVS Trumpf Laser Nester (YVS TLN)", fontWeight = FontWeight.Bold)
+                    Text("© YV Code Logic Lab. Все права защищены.", style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        text = "Программное обеспечение предоставляется для подготовки карт раскроя и управляющих программ лазерной резки. Перед запуском обработки на станке оператор обязан проверить технологические режимы, отступы и траектории врезки.",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                }
+            },
+            confirmButton = {
+                TextButton(onClick = { showLicenseDialog = false }) { Text("Принять") }
+            }
+        )
+    }
+
     if (showSnapDistanceDialog) {
         var distInput by remember { mutableStateOf(partSpacing) }
         var snapDir by remember { mutableStateOf("LEFT") }
@@ -935,7 +1049,7 @@ fun NesterScreen() {
             }
         )
     }
-
+    // === БЛОК 11: ПОЛНОЭКРАННЫЙ РЕЖИМ ХОЛСТА РАСКРОЯ ===
     fun closeFullScreenAndUnlockScroll() {
         zoomScale = 1f
         panOffset = Offset.Zero
@@ -991,7 +1105,7 @@ fun NesterScreen() {
             }
         }
     }
-
+    // === БЛОК 12: ВКЛАДКИ КОНСТРУКТОР И РЕДАКТОР КОДА .LST ===
     if (selectedTab == 2) {
         ShapeDesignerTab(
             selectedTab = selectedTab,
@@ -1031,3 +1145,5 @@ fun NesterScreen() {
         )
     }
 }
+
+
