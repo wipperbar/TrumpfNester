@@ -344,31 +344,62 @@ object DxfParser {
         return i
     }
 
-    // === БЛОК 4: ГЛАВНЫЙ ПАРСЕР ФАЙЛА DXF (BLOCKS + ENTITIES) ===
+    // === БЛОК 4: ГЛАВНЫЙ ПАРСЕР ФАЙЛА DXF (ПЛОСКИЙ ОДНОПРОХОДНЫЙ РАЗБОР BLOCKS + ENTITIES) ===
+    private fun isSystemOrDimBlock(name: String): Boolean {
+        val up = name.uppercase()
+        return up.startsWith("*MODEL_SPACE") ||
+            up.startsWith("*PAPER_SPACE") ||
+            (up.startsWith("*D") && up.drop(2).all { it.isDigit() }) ||
+            up.startsWith("_CAXARROW") ||
+            up.startsWith("_ARCHTICK") ||
+            up.startsWith("_DOT")
+    }
+
     fun parseAll(inputStream: InputStream, fileName: String, quantity: Int): List<DxfPart> {
         val lines = inputStream.bufferedReader().readLines()
         val blocks = mutableMapOf<String, RawBlock>()
         val cutSegs = mutableListOf<Seg>()
         val engraveSegs = mutableListOf<Seg>()
+
         var i = 0
-        var section = ""
+        var inBlocksSection = false
+        var inEntitiesSection = false
+        var hasSectionMarkers = false
+
+        var currentBlockName: String? = null
+        var currentBlockX = 0.0
+        var currentBlockY = 0.0
+        var currentBlockCut = mutableListOf<Seg>()
+        var currentBlockEng = mutableListOf<Seg>()
 
         while (i < lines.size) {
             val code = lines[i].trim()
             val value = lines.getOrNull(i + 1)?.trim() ?: ""
 
-            if (code == "2" && (value.equals("BLOCKS", true) || value.equals("ENTITIES", true) || value.equals("HEADER", true) || value.equals("TABLES", true) || value.equals("OBJECTS", true) || value.equals("CLASSES", true))) {
-                section = value.uppercase()
+            if (code == "2" && value.equals("BLOCKS", true)) {
+                hasSectionMarkers = true
+                inBlocksSection = true
+                inEntitiesSection = false
+                i += 2
+                continue
+            }
+            if (code == "2" && value.equals("ENTITIES", true)) {
+                hasSectionMarkers = true
+                inBlocksSection = false
+                inEntitiesSection = true
+                currentBlockName = null
                 i += 2
                 continue
             }
             if (code == "0" && value.equals("ENDSEC", true)) {
-                section = ""
+                inBlocksSection = false
+                inEntitiesSection = false
+                currentBlockName = null
                 i += 2
                 continue
             }
 
-            if (section == "BLOCKS" && code == "0" && value == "BLOCK") {
+            if (inBlocksSection && code == "0" && value == "BLOCK") {
                 var bName = ""; var bx = 0.0; var by = 0.0
                 i += 2
                 while (i < lines.size && lines[i].trim() != "0") {
@@ -380,23 +411,37 @@ object DxfParser {
                     }
                     i += 2
                 }
-                val bCut = mutableListOf<Seg>()
-                val bEng = mutableListOf<Seg>()
-                while (i < lines.size) {
-                    val c0 = lines[i].trim(); val v0 = lines.getOrNull(i + 1)?.trim() ?: ""
-                    if (c0 == "0" && v0 == "ENDBLK") { i += 2; break }
-                    if (c0 == "0") {
-                        i = parseSingleEntity(lines, i, v0, bCut, bEng, blocks)
-                    } else i += 2
-                }
-                // Сохраняем только пользовательские блоки (игнорируем *Model_Space, *Paper_Space и размерные *D1, *D2)
-                if (bName.isNotEmpty() && !bName.startsWith("*")) {
-                    blocks[bName] = RawBlock(bx, by, bCut, bEng)
+                if (bName.isNotEmpty() && !isSystemOrDimBlock(bName)) {
+                    currentBlockName = bName
+                    currentBlockX = bx
+                    currentBlockY = by
+                    currentBlockCut = mutableListOf()
+                    currentBlockEng = mutableListOf()
+                } else {
+                    currentBlockName = null
                 }
                 continue
             }
 
-            if ((section == "ENTITIES" || section.isEmpty()) && code == "0") {
+            if (inBlocksSection && code == "0" && value == "ENDBLK") {
+                currentBlockName?.let { bName ->
+                    blocks[bName] = RawBlock(currentBlockX, currentBlockY, currentBlockCut, currentBlockEng)
+                }
+                currentBlockName = null
+                i += 2
+                continue
+            }
+
+            if (inBlocksSection && code == "0") {
+                if (currentBlockName != null) {
+                    i = parseSingleEntity(lines, i, value, currentBlockCut, currentBlockEng, blocks)
+                } else {
+                    i += 2
+                }
+                continue
+            }
+
+            if ((inEntitiesSection || !hasSectionMarkers) && code == "0") {
                 i = parseSingleEntity(lines, i, value, cutSegs, engraveSegs, blocks)
                 continue
             }
@@ -405,6 +450,7 @@ object DxfParser {
         }
         return buildPartsFromSegs(cutSegs, engraveSegs, fileName, quantity)
     }
+
 
     // === БЛОК 5: СШИВКА ЦЕПОЧЕК (0.85 ММ), АВТОЗАМЫКАНИЕ ДО 1.5 ММ И СКРУГЛЕНИЕ УГЛОВ R0.20 ===
     private fun isIgnoredLayer(layer: String): Boolean =
