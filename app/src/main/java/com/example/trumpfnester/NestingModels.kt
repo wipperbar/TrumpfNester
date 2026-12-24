@@ -46,6 +46,12 @@ data class PlacedPart(
     val isGridCut: Boolean = false
 )
 
+data class NestResult(
+    val placedParts: List<PlacedPart>,
+    val placedCount: Int,
+    val unplacedCount: Int
+)
+
 enum class MetalType(
     val displayName: String,
     val materialCode: String,
@@ -77,6 +83,19 @@ enum class MarkingMode(val label: String, val speedCode: Int, val comment: Strin
     ENGRAVING("Гравировка", 500, "KENNZ_SprintLine"),
     CENTER_PUNCH("Кернение", 600, "KORN_SprintLine")
 }
+
+enum class NestAlignment(val label: String) {
+    BOTTOM_LEFT("Снизу-влево (станок)"),
+    BOTTOM_RIGHT("Снизу-вправо"),
+    TOP_LEFT("Сверху-влево"),
+    TOP_RIGHT("Сверху-вправо")
+}
+
+enum class NestOrientation(val label: String) {
+    AUTO("Авто (экономия)"),
+    ALONG_X("Вдоль листа (0°)"),
+    ACROSS_Y("Поперёк листа (90°)")
+}
 data class SheetConfig(
     val sheetWidth: Double = 2500.0,
     val sheetHeight: Double = 1250.0,
@@ -100,7 +119,9 @@ data class SheetConfig(
     val loadType: SheetLoadType = SheetLoadType.AUTO_FULL,
     val autoRotateForEconomy: Boolean = true,
     val nestInScrapWindows: Boolean = true,
-    val markingMode: MarkingMode = MarkingMode.ENGRAVING
+    val markingMode: MarkingMode = MarkingMode.ENGRAVING,
+    val nestAlignment: NestAlignment = NestAlignment.BOTTOM_LEFT,
+    val nestOrientation: NestOrientation = NestOrientation.AUTO
 ) {
     fun getEffectiveTechThickness(): Double {
         if (thickness <= 0.85) return 1.0
