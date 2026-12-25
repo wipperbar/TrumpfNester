@@ -1157,6 +1157,60 @@ fun NesterScreen(
             }
         }
     }
+    // === БЛОК 11: ДИАЛОГИ МАГНИТА, УДАЛЕНИЯ, О ПРОГРАММЕ И ЛИЦЕНЗИЯ ===
+    if (showSnapDistanceDialog) {
+        AlertDialog(
+            onDismissRequest = { showSnapDistanceDialog = false },
+            title = { Text("Примагнитить на расстояние") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(value = snapDistanceInput, onValueChange = { snapDistanceInput = it }, label = { Text("Зазор (мм)") }, singleLine = true)
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilledTonalButton(onClick = { val d = snapDistanceInput.replace(',', '.').toDoubleOrNull() ?: 5.0; snapSelectedGroupByDistance(d, "LEFT"); showSnapDistanceDialog = false }, modifier = Modifier.weight(1f)) { Text("◀ Влево") }
+                        FilledTonalButton(onClick = { val d = snapDistanceInput.replace(',', '.').toDoubleOrNull() ?: 5.0; snapSelectedGroupByDistance(d, "RIGHT"); showSnapDistanceDialog = false }, modifier = Modifier.weight(1f)) { Text("Вправо ▶") }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        FilledTonalButton(onClick = { val d = snapDistanceInput.replace(',', '.').toDoubleOrNull() ?: 5.0; snapSelectedGroupByDistance(d, "UP"); showSnapDistanceDialog = false }, modifier = Modifier.weight(1f)) { Text("▲ Вверх") }
+                        FilledTonalButton(onClick = { val d = snapDistanceInput.replace(',', '.').toDoubleOrNull() ?: 5.0; snapSelectedGroupByDistance(d, "DOWN"); showSnapDistanceDialog = false }, modifier = Modifier.weight(1f)) { Text("▼ Вниз") }
+                    }
+                }
+            },
+            confirmButton = { TextButton(onClick = { showSnapDistanceDialog = false }) { Text("Закрыть") } }
+        )
+    }
+
+    if (showDeleteChoiceDialog && deleteTargetPartIndex in placedParts.indices) {
+        val targetPart = placedParts[deleteTargetPartIndex]
+        AlertDialog(
+            onDismissRequest = { showDeleteChoiceDialog = false },
+            title = { Text("Удаление детали «${targetPart.part.name}»") },
+            text = { Text("Удалить только выбранную деталь с листа или убрать её также из библиотеки?") },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        applyPlacedPartsWithHistory(placedParts.filterIndexed { i, _ -> i != deleteTargetPartIndex })
+                        selectedIndices = emptySet()
+                        showDeleteChoiceDialog = false
+                    }
+                ) { Text("Только с листа") }
+            },
+            dismissButton = {
+                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TextButton(
+                        onClick = {
+                            val delName = targetPart.part.name
+                            applyPlacedPartsWithHistory(placedParts.filter { it.part.name != delName })
+                            activeNestParts = activeNestParts.filter { it.name != delName }
+                            libraryParts = libraryParts.filter { it.name != delName }
+                            selectedIndices = emptySet()
+                            showDeleteChoiceDialog = false
+                        }
+                    ) { Text("И из библиотеки", color = MaterialTheme.colorScheme.error) }
+                    TextButton(onClick = { showDeleteChoiceDialog = false }) { Text("Отмена") }
+                }
+            }
+        )
+    }
 
     if (showAboutDialog) {
         AlertDialog(
@@ -1187,7 +1241,6 @@ fun NesterScreen(
             confirmButton = { TextButton(onClick = { showLicenseDialog = false }) { Text("Принято") } }
         )
     }
-}
 }
 // === БЛОК 12: МИНИАТЮРА-ПРЕВЬЮ КОНТУРА ДЕТАЛИ В БИБЛИОТЕКЕ ===
 @Composable
@@ -1234,4 +1287,3 @@ fun PartPreviewThumbnail(part: DxfPart, modifier: Modifier = Modifier) {
         }
     }
 }
-
