@@ -119,6 +119,7 @@ class MainActivity : ComponentActivity() {
 // === END БЛОК 1 ===
 
 
+
 // === БЛОК 2: СОСТОЯНИЕ ЭКРАНА И ВСЕ ТЕХНОЛОГИЧЕСКИЕ ПАРАМЕТРЫ TRUMPF ===
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -922,7 +923,9 @@ fun NesterScreen(
                                     .verticalScroll(rememberScrollState()),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-        // === БЛОК 8: ИМПОРТ ЧЕРТЕЖЕЙ, ПЛАШКА РЕЖИМА И БИБЛИОТЕКА ДЕТАЛЕЙ С ПРЕВЬЮ ===
+
+     
+            // === БЛОК 8: ИМПОРТ ЧЕРТЕЖЕЙ, ПЛАШКА РЕЖИМА И БИБЛИОТЕКА ДЕТАЛЕЙ С ПРЕВЬЮ ===
                                 if (selectedTab == 0) {
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Button(
@@ -932,7 +935,12 @@ fun NesterScreen(
                                         ) { Text("+ DXF / DWG / CDR / SVG", maxLines = 1, fontWeight = FontWeight.Bold) }
                                         if (placedParts.isNotEmpty() || activeNestParts.isNotEmpty()) {
                                             OutlinedButton(
-                                                onClick = { activeNestParts = emptyList(); applyPlacedPartsWithHistory(emptyList()); selectedIndices = emptySet() },
+                                                onClick = {
+                                                    isNesting = false
+                                                    activeNestParts = emptyList()
+                                                    applyPlacedPartsWithHistory(emptyList())
+                                                    selectedIndices = emptySet()
+                                                },
                                                 border = BorderStroke(1.dp, Color(0xFF475569))
                                             ) { Text("Очистить лист", maxLines = 1) }
                                         }
@@ -947,6 +955,7 @@ fun NesterScreen(
                                         if (placedParts.isNotEmpty()) {
                                             OutlinedButton(
                                                 onClick = {
+                                                    isNesting = false
                                                     placedParts = emptyList(); activeNestParts = emptyList(); selectedIndices = emptySet()
                                                     loadedLstFileName = null; undoStack = emptyList(); redoStack = emptyList()
                                                 },
@@ -1008,7 +1017,6 @@ fun NesterScreen(
                                         }
                                     }
                                 }
-
                                 if (selectedTab == 0 && libraryParts.isNotEmpty()) {
                                     Card(
                                         modifier = Modifier.fillMaxWidth(),
@@ -1020,6 +1028,7 @@ fun NesterScreen(
                                                 Text("Библиотека (${libraryParts.size})", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
                                                 OutlinedButton(
                                                     onClick = {
+                                                        isNesting = false
                                                         libraryParts = emptyList(); libraryQtyInputs = emptyMap(); librarySpacingInputs = emptyMap()
                                                         activeNestParts = emptyList(); placedParts = emptyList(); selectedIndices = emptySet()
                                                         undoStack = emptyList(); redoStack = emptyList()
@@ -1050,7 +1059,25 @@ fun NesterScreen(
                                                         }
                                                         OutlinedTextField(value = qVal, onValueChange = { libraryQtyInputs = libraryQtyInputs + (idx to it) }, label = { Text("Шт.") }, singleLine = true, modifier = Modifier.width(68.dp))
                                                         FilledTonalButton(
-                                                            onClick = { pendingAddParts = listOf(part.copy(quantity = qVal.toIntOrNull()?.coerceAtLeast(1) ?: 1)) },
+                                                            onClick = {
+                                                                val q = qVal.toIntOrNull()?.coerceAtLeast(1) ?: 1
+                                                                val toAdd = listOf(part.copy(quantity = q))
+                                                                scope.launch {
+                                                                    isNesting = true
+                                                                    try {
+                                                                        val snapshot = placedParts
+                                                                        val res = withContext(Dispatchers.Default) {
+                                                                            NesterEngine.nestAdditionalParts(snapshot, toAdd, currentCfg)
+                                                                        }
+                                                                        if (res.placedParts != snapshot) {
+                                                                            applyPlacedPartsWithHistory(res.placedParts)
+                                                                        }
+                                                                        unplacedPartsCount = res.unplacedCount
+                                                                    } finally {
+                                                                        isNesting = false
+                                                                    }
+                                                                }
+                                                            },
                                                             contentPadding = PaddingValues(horizontal = 8.dp)
                                                         ) { Text("На лист", style = MaterialTheme.typography.labelSmall) }
                                                         IconButton(onClick = { libraryParts = libraryParts.filterIndexed { i, _ -> i != idx } }, modifier = Modifier.size(30.dp)) {
@@ -1062,8 +1089,10 @@ fun NesterScreen(
                                         }
                                     }
                                 }
+                                // === END БЛОК 8 ===
 
-                                // === БЛОК 9: РАБОЧИЙ ХОЛСТ РАСКРОЯ, ПАНЕЛЬ ДЕТАЛИ И СОХРАНЕНИЕ .LST ===
+
+                                         // === БЛОК 9: РАБОЧИЙ ХОЛСТ РАСКРОЯ, ПАНЕЛЬ ДЕТАЛИ И СОХРАНЕНИЕ .LST ===
                                 if (isNesting) {
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color(0xFF38BDF8))
@@ -1092,7 +1121,7 @@ fun NesterScreen(
                                     zoomScale = zoomScale, onZoomScaleChange = { zoomScale = it },
                                     panOffset = panOffset, onPanOffsetChange = { panOffset = it },
                                     onOpenFullScreen = {
-                                        (context as? ComponentActivity)?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                                        (context as? ComponentActivity)?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_FULL_SENSOR
                                         isFullScreenCanvas = true
                                     },
                                     onOpenSnapDialog = { showSnapDistanceDialog = true },
@@ -1143,10 +1172,21 @@ fun NesterScreen(
     }
     // === END БЛОК 9 ===
 
-    // === БЛОК 10: ПОЛНОЭКРАННЫЙ ХОЛСТ РАСКРОЯ (ЕДИНСТВЕННОЕ ОКНО С ГОРИЗОНТАЛЬНОЙ ОРИЕНТАЦИЕЙ) ===
+
+
+      // === БЛОК 10: ПОЛНОЭКРАННЫЙ ХОЛСТ РАСКРОЯ С ВЫДВИЖНОЙ ПРАВОЙ ПАНЕЛЬЮ ДЕТАЛИ ===
+    var showFullScreenPartDrawer by remember { mutableStateOf(false) }
+
+    LaunchedEffect(selectedIndices) {
+        if (isFullScreenCanvas) {
+            showFullScreenPartDrawer = selectedIndices.any { it in placedParts.indices && !placedParts[it].isGridCut }
+        }
+    }
+
     fun closeFullScreenAndUnlockScroll() {
         zoomScale = 1f; panOffset = Offset.Zero; selectedIndices = emptySet()
         boxSelectMode = false; multiSelectTapMode = false; hatchTapMode = false; contourEngraveMode = false; movePartsMode = false
+        showFullScreenPartDrawer = false
         isFullScreenCanvas = false
         (context as? ComponentActivity)?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
     }
@@ -1157,47 +1197,84 @@ fun NesterScreen(
                 Column(modifier = Modifier.fillMaxSize().padding(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
                         Text(String.format(Locale.US, "Раскрой (%d дет. • КИМ %.1f%%)", placedParts.count { !it.isGridCut }, cachedStats.utilizationPercent), style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
-                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
                             FilledTonalButton(onClick = { undoAction() }, enabled = undoStack.isNotEmpty(), contentPadding = PaddingValues(horizontal = 8.dp), modifier = Modifier.height(30.dp)) { Text("↶") }
                             FilledTonalButton(onClick = { redoAction() }, enabled = redoStack.isNotEmpty(), contentPadding = PaddingValues(horizontal = 8.dp), modifier = Modifier.height(30.dp)) { Text("↷") }
                             Button(onClick = { closeFullScreenAndUnlockScroll() }, contentPadding = PaddingValues(horizontal = 10.dp), modifier = Modifier.height(30.dp)) { Text("Свернуть", maxLines = 1, style = MaterialTheme.typography.labelSmall) }
+                            Surface(
+                                onClick = { showFullScreenPartDrawer = !showFullScreenPartDrawer },
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (showFullScreenPartDrawer) Color(0xFF10B981) else Color(0xFF1E293B),
+                                border = BorderStroke(1.dp, Color(0xFF38BDF8)),
+                                modifier = Modifier.height(30.dp)
+                            ) {
+                                Box(modifier = Modifier.padding(horizontal = 8.dp), contentAlignment = Alignment.Center) {
+                                    Text("☰", color = if (showFullScreenPartDrawer) Color(0xFF090D16) else Color(0xFFF1F5F9), fontWeight = FontWeight.Bold)
+                                }
+                            }
                         }
                     }
-                    NestCanvasBox(
-                        modifier = Modifier.fillMaxWidth().weight(1f),
-                        showExpandButton = false,
-                        sW = sW, sH = sH, currentCfg = currentCfg,
-                        placedParts = placedParts, onPlacedPartsChange = ::applyPlacedPartsWithHistory,
-                        selectedIndices = selectedIndices, onSelectedIndicesChange = { selectedIndices = it },
-                        multiSelectTapMode = multiSelectTapMode, onMultiSelectTapModeChange = { multiSelectTapMode = it },
-                        boxSelectMode = boxSelectMode, onBoxSelectModeChange = { boxSelectMode = it },
-                        hatchTapMode = hatchTapMode, onHatchTapModeChange = { hatchTapMode = it },
-                        contourEngraveMode = contourEngraveMode, onContourEngraveModeChange = { contourEngraveMode = it },
-                        movePartsMode = movePartsMode, onMovePartsModeChange = { movePartsMode = it },
-                        showLeadIns = showLeadIns, onShowLeadInsChange = { showLeadIns = it },
-                        showCutPath = showCutPath, onShowCutPathChange = { showCutPath = it },
-                        showMicrojointsOverlay = showMicrojointsOverlay, onShowMicrojointsOverlayChange = { showMicrojointsOverlay = it },
-                        zoomScale = zoomScale, onZoomScaleChange = { zoomScale = it },
-                        panOffset = panOffset, onPanOffsetChange = { panOffset = it },
-                        onOpenFullScreen = {},
-                        onOpenSnapDialog = { showSnapDistanceDialog = true },
-                        onDuplicateSelected = ::duplicateSelectedParts,
-                        onRequestDeletePart = { deleteTargetPartIndex = it; showDeleteChoiceDialog = true }
-                    )
-                    SelectedPartControls(
-                        placedParts = placedParts, selectedIndices = selectedIndices,
-                        onPlacedPartsChange = ::applyPlacedPartsWithHistory, onSelectedIndicesChange = { selectedIndices = it },
-                        onToggleMirror = ::toggleMirrorPart,
-                        onDuplicateSelected = ::duplicateSelectedParts,
-                        onMoveCutOrder = ::movePartCutOrder,
-                        onOpenSnapDialog = { showSnapDistanceDialog = true },
-                        onRequestDeletePart = { deleteTargetPartIndex = it; showDeleteChoiceDialog = true }
-                    )
+                    Box(modifier = Modifier.fillMaxWidth().weight(1f)) {
+                        NestCanvasBox(
+                            modifier = Modifier.fillMaxSize(),
+                            showExpandButton = false,
+                            sW = sW, sH = sH, currentCfg = currentCfg,
+                            placedParts = placedParts, onPlacedPartsChange = ::applyPlacedPartsWithHistory,
+                            selectedIndices = selectedIndices, onSelectedIndicesChange = { selectedIndices = it },
+                            multiSelectTapMode = multiSelectTapMode, onMultiSelectTapModeChange = { multiSelectTapMode = it },
+                            boxSelectMode = boxSelectMode, onBoxSelectModeChange = { boxSelectMode = it },
+                            hatchTapMode = hatchTapMode, onHatchTapModeChange = { hatchTapMode = it },
+                            contourEngraveMode = contourEngraveMode, onContourEngraveModeChange = { contourEngraveMode = it },
+                            movePartsMode = movePartsMode, onMovePartsModeChange = { movePartsMode = it },
+                            showLeadIns = showLeadIns, onShowLeadInsChange = { showLeadIns = it },
+                            showCutPath = showCutPath, onShowCutPathChange = { showCutPath = it },
+                            showMicrojointsOverlay = showMicrojointsOverlay, onShowMicrojointsOverlayChange = { showMicrojointsOverlay = it },
+                            zoomScale = zoomScale, onZoomScaleChange = { zoomScale = it },
+                            panOffset = panOffset, onPanOffsetChange = { panOffset = it },
+                            onOpenFullScreen = {},
+                            onOpenSnapDialog = { showSnapDistanceDialog = true },
+                            onDuplicateSelected = ::duplicateSelectedParts,
+                            onRequestDeletePart = { deleteTargetPartIndex = it; showDeleteChoiceDialog = true }
+                        )
+
+                        androidx.compose.animation.AnimatedVisibility(
+                            visible = showFullScreenPartDrawer,
+                            modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().widthIn(max = 320.dp).fillMaxWidth(0.75f)
+                        ) {
+                            Surface(
+                                modifier = Modifier.fillMaxSize(),
+                                color = Color(0xF2111827),
+                                shape = RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp),
+                                border = BorderStroke(1.dp, Color(0xFF38BDF8))
+                            ) {
+                                Column(
+                                    modifier = Modifier.fillMaxSize().padding(8.dp).verticalScroll(rememberScrollState()),
+                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                        Text("Свойства детали", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = Color(0xFF38BDF8))
+                                        TextButton(onClick = { showFullScreenPartDrawer = false }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("Скрыть ✕") }
+                                    }
+                                    SelectedPartControls(
+                                        placedParts = placedParts, selectedIndices = selectedIndices,
+                                        onPlacedPartsChange = ::applyPlacedPartsWithHistory, onSelectedIndicesChange = { selectedIndices = it },
+                                        onToggleMirror = ::toggleMirrorPart,
+                                        onDuplicateSelected = ::duplicateSelectedParts,
+                                        onMoveCutOrder = ::movePartCutOrder,
+                                        onOpenSnapDialog = { showSnapDistanceDialog = true },
+                                        onRequestDeletePart = { deleteTargetPartIndex = it; showDeleteChoiceDialog = true }
+                                    )
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
     }
     // === END БЛОК 10 ===
+
+
 
     // === БЛОК 11: ДИАЛОГИ МАГНИТА, УДАЛЕНИЯ, О ПРОГРАММЕ И ЛИЦЕНЗИЯ ===
     if (showSnapDistanceDialog) {
