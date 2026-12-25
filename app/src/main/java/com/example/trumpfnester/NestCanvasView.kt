@@ -631,9 +631,9 @@ fun NestCanvasBox(
                     }
                 }
         ) {
-
-              // === БЛОК 8: БЫСТРАЯ ОТРИСОВКА ЛИСТА, СЕТКИ И 300+ ДЕТАЛЕЙ ЧЕРЕЗ КЭШ PATH ===
-            val cachedSheetPaths = remember(placedParts) {
+ // === END БЛОК 7 ===
+                   // === БЛОК 8: БЫСТРАЯ ОТРИСОВКА ЛИСТА, СЕТКИ И 300+ ДЕТАЛЕЙ ЧЕРЕЗ КЭШ PATH ===
+            val cachedSheetPaths = remember(placedParts, selectedIndices) {
                 val outerP = androidx.compose.ui.graphics.Path()
                 val holeP = androidx.compose.ui.graphics.Path()
                 val engraveP = androidx.compose.ui.graphics.Path()
@@ -689,7 +689,6 @@ fun NestCanvasBox(
                 }
                 listOf(outerP, holeP, engraveP, gridP)
             }
-
             Canvas(
                 modifier = Modifier
                     .fillMaxSize()
@@ -740,14 +739,14 @@ fun NestCanvasBox(
 
                 val baseSwMm = (1.7f / zoomScale) / scale.coerceAtLeast(0.01f)
                 val gridDashMm = PathEffect.dashPathEffect(floatArrayOf((14f / zoomScale) / scale, (8f / zoomScale) / scale))
-                androidx.compose.ui.graphics.drawscope.withTransform({
-                    scale(scale, scale, Offset.Zero)
-                }) {
-                    drawPath(cachedSheetPaths[0], Color(0xFF10B981), style = Stroke(width = baseSwMm))
-                    drawPath(cachedSheetPaths[1], Color(0xFF38BDF8), style = Stroke(width = baseSwMm))
-                    drawPath(cachedSheetPaths[2], Color(0xFFFACC15), style = Stroke(width = baseSwMm))
-                    drawPath(cachedSheetPaths[3], Color(0xFFEF4444), style = Stroke(width = baseSwMm, pathEffect = gridDashMm))
-                }
+                
+                drawContext.canvas.save()
+                drawContext.canvas.scale(scale, scale)
+                drawPath(cachedSheetPaths[0], Color(0xFF10B981), style = Stroke(width = baseSwMm))
+                drawPath(cachedSheetPaths[1], Color(0xFF38BDF8), style = Stroke(width = baseSwMm))
+                drawPath(cachedSheetPaths[2], Color(0xFFFACC15), style = Stroke(width = baseSwMm))
+                drawPath(cachedSheetPaths[3], Color(0xFFEF4444), style = Stroke(width = baseSwMm, pathEffect = gridDashMm))
+                drawContext.canvas.restore()
 
                 placedParts.forEachIndexed { index, placed ->
                     val isSelected = index in selectedIndices
