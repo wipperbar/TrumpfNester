@@ -1238,7 +1238,7 @@ fun NesterScreen(
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("© 2026 YV Code Logic Lab. Все права защищены.", fontWeight = FontWeight.Bold)
-                    Text("Программное обеспечение YVS TLN распространяется «как есть» для инженерного раскроя и подготовки УП .LST.")
+                    Text("Программное обеспечение YVS TLN распространяется «как есть» для инженерного раскроя и подготовки УП .LST")
                 }
             },
             confirmButton = { TextButton(onClick = { showLicenseDialog = false }) { Text("Принято") } }
@@ -1291,12 +1291,3 @@ fun PartPreviewThumbnail(part: DxfPart, modifier: Modifier = Modifier) {
         }
     }
 }
-
-
-
-
-
-
-
-
-
