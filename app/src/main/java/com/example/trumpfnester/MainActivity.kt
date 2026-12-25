@@ -533,8 +533,6 @@ fun NesterScreen(
         }
     }
 
-
-    
     // === БЛОК 6: ВЫДВИЖНАЯ ПРАВАЯ ШТОРКА НАСТРОЕК (🔧) И СТАТИСТИКИ РЕЗКИ ===
     val availableThicknesses = if (selectedMetal == MetalType.BLACK_STEEL) STEEL_THICKNESSES else STAINLESS_THICKNESSES
 
@@ -604,7 +602,8 @@ fun NesterScreen(
                                     }
                                 }
                             }
-                            Text("1. Лист, материал и толщина", style = MaterialTheme.typography.labelLarge, color = Color(0xFF10B981), fontWeight = FontWeight.Bold)
+
+                                Text("1. Лист, материал и толщина", style = MaterialTheme.typography.labelLarge, color = Color(0xFF10B981), fontWeight = FontWeight.Bold)
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 listOf("2500" to "1250", "3000" to "1500", "2000" to "1000").forEach { (pw, ph) ->
                                     OutlinedButton(
@@ -657,7 +656,6 @@ fun NesterScreen(
                                     }
                                 }
                             }
-
                             HorizontalDivider(color = Color(0xFF1E293B))
                             Text("2. Укладка на лист", style = MaterialTheme.typography.labelLarge, color = Color(0xFF10B981), fontWeight = FontWeight.Bold)
                             var alignExp by remember { mutableStateOf(false) }
@@ -688,7 +686,29 @@ fun NesterScreen(
                             }
 
                             HorizontalDivider(color = Color(0xFF1E293B))
-                            Text("3. Лазер, пробивка и врезка", style = MaterialTheme.typography.labelLarge, color = Color(0xFF10B981), fontWeight = FontWeight.Bold)
+                            Text("3. Лазер, пробивка и направление резки", style = MaterialTheme.typography.labelLarge, color = Color(0xFF10B981), fontWeight = FontWeight.Bold)
+                            var dirExp by remember { mutableStateOf(false) }
+                            Box {
+                                OutlinedButton(onClick = { dirExp = true }, modifier = Modifier.fillMaxWidth()) {
+                                    Text("Обход контура: ${selectedContourDirection.label}", maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                                }
+                                DropdownMenu(expanded = dirExp, onDismissRequest = { dirExp = false }) {
+                                    ContourCutDirection.entries.forEach { cd ->
+                                        DropdownMenuItem(text = { Text(cd.label) }, onClick = { selectedContourDirection = cd; dirExp = false })
+                                    }
+                                }
+                            }
+                            var seqExp by remember { mutableStateOf(false) }
+                            Box {
+                                OutlinedButton(onClick = { seqExp = true }, modifier = Modifier.fillMaxWidth()) {
+                                    Text("Порядок резки: ${selectedCutSequenceMode.label}", maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                                }
+                                DropdownMenu(expanded = seqExp, onDismissRequest = { seqExp = false }) {
+                                    PartCutSequenceMode.entries.forEach { sm ->
+                                        DropdownMenuItem(text = { Text(sm.label) }, onClick = { selectedCutSequenceMode = sm; seqExp = false })
+                                    }
+                                }
+                            }
                             var pierceExp by remember { mutableStateOf(false) }
                             Box {
                                 OutlinedButton(onClick = { pierceExp = true }, modifier = Modifier.fillMaxWidth()) {
@@ -712,7 +732,8 @@ fun NesterScreen(
                                 FilterChip(selected = kerfCorrection, onClick = { kerfCorrection = !kerfCorrection }, label = { Text("Корр. реза (Kerf)", style = MaterialTheme.typography.labelSmall) }, modifier = Modifier.weight(1f))
                                 FilterChip(selected = filmEvaporation, onClick = { filmEvaporation = !filmEvaporation }, label = { Text("Испар. плёнки", style = MaterialTheme.typography.labelSmall) }, modifier = Modifier.weight(1f))
                             }
-                            HorizontalDivider(color = Color(0xFF1E293B))
+
+                             HorizontalDivider(color = Color(0xFF1E293B))
                             Text("4. Перемычки, переходы и станок", style = MaterialTheme.typography.labelLarge, color = Color(0xFF10B981), fontWeight = FontWeight.Bold)
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                 FilterChip(selected = useMicrojoints, onClick = { useMicrojoints = !useMicrojoints }, label = { Text("Микроперемычки", style = MaterialTheme.typography.labelSmall) }, modifier = Modifier.weight(1f))
@@ -777,6 +798,9 @@ fun NesterScreen(
             }
         ) {
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
+                // === END БЛОК 6 ===
+
+
 
                 // === БЛОК 7: ВЕРХНЯЯ ШАПКА СТАНКА, МЕНЮ ВЫХОДА И НИЖНЯЯ НАВИГАЦИЯ ===
                 Scaffold(
