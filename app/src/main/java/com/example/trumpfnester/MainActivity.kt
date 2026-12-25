@@ -118,9 +118,6 @@ class MainActivity : ComponentActivity() {
     }
 }
 // === END БЛОК 1 ===
-
-
-
 // === БЛОК 2: СОСТОЯНИЕ ЭКРАНА И ВСЕ ТЕХНОЛОГИЧЕСКИЕ ПАРАМЕТРЫ TRUMPF ===
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -166,7 +163,6 @@ fun NesterScreen(
     var selectedOrientation by remember { mutableStateOf(NestOrientation.AUTO) }
     var autoRotateForEconomy by remember { mutableStateOf(true) }
     var nestInScrapWindows by remember { mutableStateOf(true) }
-
     var outerLeadIn by remember { mutableStateOf("3.0") }
     var holeLeadIn by remember { mutableStateOf("2.0") }
     var arcLeadIn by remember { mutableStateOf(false) }
@@ -184,6 +180,8 @@ fun NesterScreen(
     var sheetMeasure by remember { mutableStateOf(false) }
     var selectedLoadType by remember { mutableStateOf(SheetLoadType.AUTO_FULL) }
     var selectedMarkingMode by remember { mutableStateOf(MarkingMode.ENGRAVING) }
+    var selectedContourDirection by remember { mutableStateOf(ContourCutDirection.AUTO) }
+    var selectedCutSequenceMode by remember { mutableStateOf(PartCutSequenceMode.SNAKE_Y) }
 
     var isNesting by remember { mutableStateOf(false) }
     var placedParts by remember { mutableStateOf<List<PlacedPart>>(emptyList()) }
@@ -213,6 +211,8 @@ fun NesterScreen(
     var showDeleteChoiceDialog by remember { mutableStateOf(false) }
     var deleteTargetPartIndex by remember { mutableIntStateOf(-1) }
     var generatedPartForDxf by remember { mutableStateOf<DxfPart?>(null) }
+    // === END БЛОК 2 ===
+
     // === БЛОК 3: КОНФИГУРАЦИЯ СТАНКА, ПОЛНАЯ И ДОПОЛНИТЕЛЬНАЯ РАСКЛАДКА БЕЗ СБРОСА РУЧНОЙ ===
     val sW = (sheetW.toDoubleOrNull() ?: 2500.0).toFloat()
     val sH = (sheetH.toDoubleOrNull() ?: 1250.0).toFloat()
@@ -222,7 +222,8 @@ fun NesterScreen(
         selectedMetal, selectedAlignment, selectedOrientation, autoRotateForEconomy, nestInScrapWindows,
         outerLeadIn, holeLeadIn, arcLeadIn, kerfCorrection, filmEvaporation, sprintLineCut,
         selectedPierceMode, selectedTransitionMode, posLevelInput, useMicrojoints, microjointWidthInput,
-        selectedMicrojointPlacement, prePierceAll, autoLoadSheet, sheetMeasure, selectedLoadType, selectedMarkingMode
+        selectedMicrojointPlacement, prePierceAll, autoLoadSheet, sheetMeasure, selectedLoadType, selectedMarkingMode,
+        selectedContourDirection, selectedCutSequenceMode
     ) {
         SheetConfig(
             sheetWidth = sheetW.toDoubleOrNull() ?: 2500.0,
@@ -251,7 +252,9 @@ fun NesterScreen(
             nestInScrapWindows = nestInScrapWindows,
             markingMode = selectedMarkingMode,
             nestAlignment = selectedAlignment,
-            nestOrientation = selectedOrientation
+            nestOrientation = selectedOrientation,
+            contourDirection = selectedContourDirection,
+            cutSequenceMode = selectedCutSequenceMode
         )
     }
 
@@ -264,7 +267,7 @@ fun NesterScreen(
         val res = withContext(Dispatchers.Default) {
             NesterEngine.nestWithStats(activeNestParts, currentCfg)
         }
-        placedParts = res.placedParts
+        placedParts = NesterEngine.sortPartsForCutting(res.placedParts, currentCfg)
         unplacedPartsCount = res.unplacedCount
         undoStack = emptyList()
         redoStack = emptyList()
@@ -272,6 +275,11 @@ fun NesterScreen(
         zoomScale = 1f
         panOffset = Offset.Zero
         isNesting = false
+    }
+    LaunchedEffect(selectedCutSequenceMode) {
+        if (placedParts.isNotEmpty()) {
+            placedParts = NesterEngine.sortPartsForCutting(placedParts, currentCfg)
+        }
     }
 
     LaunchedEffect(pendingAddParts) {
@@ -286,7 +294,7 @@ fun NesterScreen(
         if (res.placedParts != snapshot) {
             undoStack = (undoStack + listOf(snapshot)).takeLast(30)
             redoStack = emptyList()
-            placedParts = res.placedParts
+            placedParts = NesterEngine.sortPartsForCutting(res.placedParts, currentCfg)
         }
         unplacedPartsCount = res.unplacedCount
         isNesting = false
@@ -329,6 +337,8 @@ fun NesterScreen(
             selectedIndices = emptySet()
         }
     }
+    // === END БЛОК 3 ===
+
 
     // === БЛОК 4: ФУНКЦИИ МАНИПУЛЯЦИИ С ВЫДЕЛЕННЫМИ ДЕТАЛЯМИ ===
     fun duplicateSelectedParts() {
