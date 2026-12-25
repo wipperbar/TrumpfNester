@@ -489,14 +489,30 @@ fun NestCanvasBox(
     val latestMovePartsMode by rememberUpdatedState(movePartsMode)
     val isFullScreenMode = !showExpandButton
 
-    Column(modifier = modifier) {
+    val layoutContent: @Composable (@Composable () -> Unit, @Composable () -> Unit) -> Unit = { sheetBox, toolsBar ->
+        if (isFullScreenMode) {
+            // В увеличенном альбомном режиме панель кнопок строго СЛЕВА, а лист занимает всю остальную правую часть экрана
+            Row(modifier = modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                toolsBar()
+                Box(modifier = Modifier.weight(1f).fillMaxHeight()) { sheetBox() }
+            }
+        } else {
+            // На обычном экране лист сверху, а панель кнопок строго ПОД листом
+            Column(modifier = modifier.fillMaxWidth()) {
+                Box(modifier = Modifier.weight(1f).fillMaxWidth()) { sheetBox() }
+                toolsBar()
+            }
+        }
+    }
+
+    layoutContent(
+        {
 
 
-    // === БЛОК 6: ОБРАБОТКА ЖЕСТОВ ЗУМА, ВЫДЕЛЕНИЯ И ПЕРЕТАСКИВАНИЯ (ТОЛЬКО ПО ПЕРЕКЛЮЧАТЕЛЮ) ===
+      // === БЛОК 6: ОБРАБОТКА ЖЕСТОВ ЗУМА, ВЫДЕЛЕНИЯ И ПЕРЕТАСКИВАНИЯ (ТОЛЬКО ПО ПЕРЕКЛЮЧАТЕЛЮ) ===
     Box(
         modifier = Modifier
-            .weight(1f)
-            .fillMaxWidth()
+            .fillMaxSize()
             .background(Color(0xFF090D16))
             .clipToBounds()
             .pointerInput(sW, sH, currentCfg, multiSelectTapMode, boxSelectMode, hatchTapMode, contourEngraveMode, isFullScreenMode) {
@@ -983,67 +999,73 @@ fun NestCanvasBox(
                 drawLine(Color(0xFF00E5FF), Offset(spx.x, spx.y - rSnap * 1.6f), Offset(spx.x, spx.y + rSnap * 1.6f), sw)
             }
         }
-        // === БЛОК 10: НИЖНЯЯ ПАНЕЛЬ ИКОНОК ПОД ЛИСТОМ (АККОРДЕОН С ВЫЕЗЖАЮЩИМИ НАЗВАНИЯМИ И ЗЕЛЁНОЙ ПОДСВЕТКОЙ) ===
-        val activeGreen = Color(0xFF10B981)
-        val idleBg = Color(0xFF1E293B)
 
-        @Composable
-        fun ToolIconChip(
-            id: String,
-            label: String,
-            isActive: Boolean,
-            onClick: () -> Unit,
-            drawGlyph: androidx.compose.ui.graphics.drawscope.DrawScope.(Color) -> Unit
-        ) {
-            val isExpanded = expandedToolId == id
-            val bg = if (isActive) activeGreen else idleBg
-            val fg = if (isActive) Color(0xFF090D16) else Color(0xFFE2E8F0)
-            Surface(
-                onClick = {
-                    expandedToolId = if (isExpanded) null else id
-                    onClick()
-                },
-                shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
-                color = bg,
-                border = androidx.compose.foundation.BorderStroke(1.dp, if (isActive) activeGreen else Color(0xFF334155))
+        },
+        {
+            // === БЛОК 10: ПАНЕЛЬ ИКОНОК (ПОД ЛИСТОМ НА ОБЫЧНОМ ЭКРАНЕ / ВЕРТИКАЛЬНО СЛЕВА В УВЕЛИЧЕННОМ РЕЖИМЕ) ===
+            val activeGreen = Color(0xFF10B981)
+            val idleBg = Color(0xFF1E293B)
+
+            @Composable
+            fun ToolIconChip(
+                id: String,
+                label: String,
+                isActive: Boolean,
+                onClick: () -> Unit,
+                drawGlyph: androidx.compose.ui.graphics.drawscope.DrawScope.(Color) -> Unit
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                val isExpanded = expandedToolId == id
+                val bg = if (isActive) activeGreen else idleBg
+                val fg = if (isActive) Color(0xFF090D16) else Color(0xFFE2E8F0)
+                Surface(
+                    onClick = {
+                        expandedToolId = if (isExpanded) null else id
+                        onClick()
+                    },
+                    shape = androidx.compose.foundation.shape.RoundedCornerShape(8.dp),
+                    color = bg,
+                    border = androidx.compose.foundation.BorderStroke(1.dp, if (isActive) activeGreen else Color(0xFF334155))
                 ) {
-                    Canvas(modifier = Modifier.size(16.dp)) { drawGlyph(fg) }
-                    androidx.compose.animation.AnimatedVisibility(visible = isExpanded) {
-                        Text(
-                            text = label,
-                            color = fg,
-                            style = MaterialTheme.typography.labelSmall,
-                            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
-                            maxLines = 1
-                        )
+                    Row(
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Canvas(modifier = Modifier.size(15.dp)) { drawGlyph(fg) }
+                        androidx.compose.animation.AnimatedVisibility(visible = isExpanded) {
+                            Text(
+                                text = label,
+                                color = fg,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                                maxLines = 1
+                            )
+                        }
                     }
                 }
             }
-        }
 
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .background(Color(0xFF111827))
-                .padding(horizontal = 6.dp, vertical = 6.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(5.dp)
-        ) {
-            // Ряд 1: Траектория, Врезка, Штрих, Гравировка, Перемычки
-            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+            @Composable
+            fun AllToolIcons() {
+                if (!showExpandButton) {
+                    ToolIconChip("move", "Двигать", movePartsMode, {
+                        val next = !movePartsMode
+                        onMovePartsModeChange(next)
+                        if (next) { onBoxSelectModeChange(false); onMultiSelectTapModeChange(false); onHatchTapModeChange(false); onContourEngraveModeChange(false) }
+                    }) { c ->
+                        val cx = size.width * 0.5f; val cy = size.height * 0.5f
+                        drawLine(c, Offset(2f, cy), Offset(size.width - 2f, cy), strokeWidth = 1.8f)
+                        drawLine(c, Offset(cx, 2f), Offset(cx, size.height - 2f), strokeWidth = 1.8f)
+                    }
+                }
                 ToolIconChip("path", "Траектория", showCutPath, { onShowCutPathChange(!showCutPath) }) { c ->
-                    drawCircle(c, radius = 2.5f, center = Offset(3f, size.height - 3f))
-                    drawCircle(c, radius = 2.5f, center = Offset(size.width - 3f, 3f))
+                    drawCircle(c, radius = 2.3f, center = Offset(3f, size.height - 3f))
+                    drawCircle(c, radius = 2.3f, center = Offset(size.width - 3f, 3f))
                     drawLine(c, Offset(3f, size.height - 3f), Offset(size.width * 0.5f, size.height * 0.5f), strokeWidth = 1.8f)
                     drawLine(c, Offset(size.width * 0.5f, size.height * 0.5f), Offset(size.width - 3f, 3f), strokeWidth = 1.8f)
                 }
                 ToolIconChip("lead", "Врезка", showLeadIns, { onShowLeadInsChange(!showLeadIns) }) { c ->
-                    drawCircle(c, radius = 5f, center = Offset(size.width * 0.65f, size.height * 0.5f), style = Stroke(1.8f))
+                    drawCircle(c, radius = 4.8f, center = Offset(size.width * 0.65f, size.height * 0.5f), style = Stroke(1.8f))
                     drawLine(c, Offset(2f, size.height - 2f), Offset(size.width * 0.45f, size.height * 0.55f), strokeWidth = 2f)
                 }
                 ToolIconChip("hatch", "Штрих", hatchTapMode, {
@@ -1070,20 +1092,6 @@ fun NestCanvasBox(
                     drawLine(c, Offset(1f, size.height * 0.5f), Offset(size.width * 0.36f, size.height * 0.5f), strokeWidth = 2.2f)
                     drawLine(c, Offset(size.width * 0.64f, size.height * 0.5f), Offset(size.width - 1f, size.height * 0.5f), strokeWidth = 2.2f)
                     drawCircle(c, radius = 2f, center = Offset(size.width * 0.5f, size.height * 0.5f))
-                }
-            }
-            // Ряд 2: Двигать (в полном экране), Рамка, Мульти, Свойства, Масштаб, Экран
-            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (!showExpandButton) {
-                    ToolIconChip("move", "Двигать", movePartsMode, {
-                        val next = !movePartsMode
-                        onMovePartsModeChange(next)
-                        if (next) { onBoxSelectModeChange(false); onMultiSelectTapModeChange(false); onHatchTapModeChange(false); onContourEngraveModeChange(false) }
-                    }) { c ->
-                        val cx = size.width * 0.5f; val cy = size.height * 0.5f
-                        drawLine(c, Offset(2f, cy), Offset(size.width - 2f, cy), strokeWidth = 1.8f)
-                        drawLine(c, Offset(cx, 2f), Offset(cx, size.height - 2f), strokeWidth = 1.8f)
-                    }
                 }
                 ToolIconChip("box", "Рамка", boxSelectMode, {
                     val next = !boxSelectMode
@@ -1119,7 +1127,7 @@ fun NestCanvasBox(
                 if (zoomScale > 1.05f) {
                     Surface(
                         onClick = { onZoomScaleChange(1f); onPanOffsetChange(Offset.Zero) },
-                        shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(8.dp),
                         color = activeGreen
                     ) {
                         Text(
@@ -1127,7 +1135,7 @@ fun NestCanvasBox(
                             color = Color(0xFF090D16),
                             style = MaterialTheme.typography.labelSmall,
                             fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp)
                         )
                     }
                 }
@@ -1142,7 +1150,40 @@ fun NestCanvasBox(
                     }
                 }
             }
+
+            if (isFullScreenMode) {
+                // В увеличенном альбомном режиме: вертикальная колонка кнопок слева от листа
+                Column(
+                    modifier = Modifier
+                        .fillMaxHeight()
+                        .background(Color(0xFF111827))
+                        .padding(horizontal = 4.dp, vertical = 6.dp),
+                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                    horizontalAlignment = Alignment.Start
+                ) {
+                    AllToolIcons()
+                }
+            } else {
+                // На обычном экране: компактная панель иконок строго ПОД листом
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .background(Color(0xFF111827))
+                        .padding(horizontal = 4.dp, vertical = 5.dp),
+                    horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    AllToolIcons()
+                }
+            }
         }
+    )
+
+
+
+
+
+        
         // === БЛОК 11: ВСПЛЫВАЮЩЕЕ МЕНЮ СВОЙСТВ ДЕТАЛИ (ДОЛГОЕ НАЖАТИЕ ИЛИ КНОПКА «СВОЙСТВА») ===
         DropdownMenu(
             expanded = longPressMenuPartIndex in placedParts.indices,
