@@ -1,5 +1,6 @@
 package com.example.trumpfnester
 
+import android.content.pm.ActivityInfo
 import android.content.Intent
 import android.net.Uri
 import android.os.Build
@@ -556,7 +557,7 @@ fun NesterScreen(
         applyPlacedPartsWithHistory(mut)
     }
 
-    // === БЛОК 6: ВЫДВИЖНАЯ ПРАВАЯ ШТОРКА НАСТРОЕК (🔧) ===
+    // === БЛОК 6: ВЫДВИЖНАЯ ПРАВАЯ ШТОРКА НАСТРОЕК (🔧) И СТАТИСТИКИ РЕЗКИ ===
     val availableThicknesses = if (selectedMetal == MetalType.BLACK_STEEL) STEEL_THICKNESSES else STAINLESS_THICKNESSES
 
     CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Rtl) {
@@ -586,179 +587,63 @@ fun NesterScreen(
                                 TextButton(onClick = { scope.launch { drawerState.close() } }) { Text("Закрыть ✕") }
                             }
 
-                            Text("1. Лист, материал и толщина", style = MaterialTheme.typography.labelLarge, color = Color(0xFF10B981), fontWeight = FontWeight.Bold)
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                listOf("2500" to "1250", "3000" to "1500", "2000" to "1000").forEach { (pw, ph) ->
-                                    OutlinedButton(
-                                        onClick = { sheetW = pw; sheetH = ph },
-                                        contentPadding = PaddingValues(horizontal = 8.dp),
-                                        modifier = Modifier.weight(1f)
-                                    ) { Text("${pw}×${ph}", style = MaterialTheme.typography.labelSmall, maxLines = 1) }
-                                }
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                OutlinedTextField(value = sheetW, onValueChange = { sheetW = it }, label = { Text("Длина X") }, modifier = Modifier.weight(1f), singleLine = true)
-                                OutlinedTextField(value = sheetH, onValueChange = { sheetH = it }, label = { Text("Ширина Y") }, modifier = Modifier.weight(1f), singleLine = true)
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                OutlinedTextField(value = partSpacing, onValueChange = { partSpacing = it }, label = { Text("Между дет. мм") }, modifier = Modifier.weight(1f), singleLine = true)
-                                OutlinedTextField(value = edgeMargin, onValueChange = { edgeMargin = it }, label = { Text("Отступ края мм") }, modifier = Modifier.weight(1f), singleLine = true)
-                            }
-
-                            var metalExp by remember { mutableStateOf(false) }
-                            Box {
-                                OutlinedButton(onClick = { metalExp = true }, modifier = Modifier.fillMaxWidth()) {
-                                    Text("Материал: ${selectedMetal.displayName}", maxLines = 1)
-                                }
-                                DropdownMenu(expanded = metalExp, onDismissRequest = { metalExp = false }) {
-                                    MetalType.entries.forEach { m ->
-                                        DropdownMenuItem(
-                                            text = { Text("${m.displayName} (DIN ${m.isoGroup})") },
-                                            onClick = {
-                                                selectedMetal = m
-                                                val maxT = if (m == MetalType.STAINLESS) 12.0 else 20.0
-                                                if (selectedThickness > maxT) selectedThickness = maxT
-                                                metalExp = false
-                                            }
-                                        )
+                            // Сводка статистики резки (КИМ, Вес, Время резки) внутри боковой шторки
+                            val realPartsCount = placedParts.count { !it.isGridCut }
+                            if (placedParts.isNotEmpty()) {
+                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    Card(
+                                        modifier = Modifier.weight(1f),
+                                        border = BorderStroke(1.dp, Color(0xFF334155)),
+                                        colors = CardDefaults.cardColors(containerColor = Color(0xFF162032))
+                                    ) {
+                                        Column(modifier = Modifier.padding(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                            Text("КИМ листа", style = MaterialTheme.typography.labelSmall, color = Color(0xFF94A3B8))
+                                            Text(
+                                                text = String.format(Locale.US, "%.1f%%", cachedStats.utilizationPercent),
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = Color(0xFF10B981)
+                                            )
+                                            Text("$realPartsCount дет.", style = MaterialTheme.typography.labelSmall, color = Color(0xFF64748B))
+                                        }
+                                    }
+                                    Card(
+                                        modifier = Modifier.weight(1f),
+                                        border = BorderStroke(1.dp, Color(0xFF334155)),
+                                        colors = CardDefaults.cardColors(containerColor = Color(0xFF162032))
+                                    ) {
+                                        Column(modifier = Modifier.padding(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                            Text("Вес деталей", style = MaterialTheme.typography.labelSmall, color = Color(0xFF94A3B8))
+                                            Text(
+                                                text = String.format(Locale.US, "%.2f кг", cachedStats.partsWeightKg),
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = Color(0xFF38BDF8)
+                                            )
+                                            Text(String.format(Locale.US, "Лист: %.1f кг", cachedStats.sheetWeightKg), style = MaterialTheme.typography.labelSmall, color = Color(0xFF64748B))
+                                        }
+                                    }
+                                    Card(
+                                        modifier = Modifier.weight(1f),
+                                        border = BorderStroke(1.dp, Color(0xFF334155)),
+                                        colors = CardDefaults.cardColors(containerColor = Color(0xFF162032))
+                                    ) {
+                                        Column(modifier = Modifier.padding(6.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+                                            Text("Время резки", style = MaterialTheme.typography.labelSmall, color = Color(0xFF94A3B8))
+                                            val totalSec = (cachedStats.estimatedMinutes * 60.0).toInt()
+                                            Text(
+                                                text = "${totalSec / 60}м ${totalSec % 60}с",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                fontWeight = FontWeight.ExtraBold,
+                                                color = Color(0xFFF59E0B)
+                                            )
+                                            Text("${cachedStats.totalPierces} врез.", style = MaterialTheme.typography.labelSmall, color = Color(0xFF64748B))
+                                        }
                                     }
                                 }
                             }
 
-                            var thickExp by remember { mutableStateOf(false) }
-                            Box {
-                                OutlinedButton(onClick = { thickExp = true }, modifier = Modifier.fillMaxWidth()) {
-                                    Text(String.format(Locale.US, "Толщина листа: %.1f мм (%s)", selectedThickness, currentCfg.getTrumpfTechTable()), maxLines = 1, style = MaterialTheme.typography.labelSmall)
-                                }
-                                DropdownMenu(expanded = thickExp, onDismissRequest = { thickExp = false }) {
-                                    availableThicknesses.forEach { tVal ->
-                                        DropdownMenuItem(
-                                            text = { Text(String.format(Locale.US, "%.1f мм", tVal)) },
-                                            onClick = { selectedThickness = tVal; thickExp = false }
-                                        )
-                                    }
-                                }
-                            }
 
-                            HorizontalDivider(color = Color(0xFF1E293B))
-                            Text("2. Укладка на лист", style = MaterialTheme.typography.labelLarge, color = Color(0xFF10B981), fontWeight = FontWeight.Bold)
-                            var alignExp by remember { mutableStateOf(false) }
-                            Box {
-                                OutlinedButton(onClick = { alignExp = true }, modifier = Modifier.fillMaxWidth()) {
-                                    Text("Прижатие: ${selectedAlignment.label}", maxLines = 1)
-                                }
-                                DropdownMenu(expanded = alignExp, onDismissRequest = { alignExp = false }) {
-                                    NestAlignment.entries.forEach { al ->
-                                        DropdownMenuItem(text = { Text(al.label) }, onClick = { selectedAlignment = al; alignExp = false })
-                                    }
-                                }
-                            }
-                            var orientExp by remember { mutableStateOf(false) }
-                            Box {
-                                OutlinedButton(onClick = { orientExp = true }, modifier = Modifier.fillMaxWidth()) {
-                                    Text("Ориентация: ${selectedOrientation.label}", maxLines = 1)
-                                }
-                                DropdownMenu(expanded = orientExp, onDismissRequest = { orientExp = false }) {
-                                    NestOrientation.entries.forEach { or ->
-                                        DropdownMenuItem(text = { Text(or.label) }, onClick = { selectedOrientation = or; orientExp = false })
-                                    }
-                                }
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                FilterChip(selected = autoRotateForEconomy, onClick = { autoRotateForEconomy = !autoRotateForEconomy }, label = { Text("Авто (экономия)", style = MaterialTheme.typography.labelSmall) }, modifier = Modifier.weight(1f))
-                                FilterChip(selected = nestInScrapWindows, onClick = { nestInScrapWindows = !nestInScrapWindows }, label = { Text("В карманы и окна", style = MaterialTheme.typography.labelSmall) }, modifier = Modifier.weight(1f))
-                            }
-                            HorizontalDivider(color = Color(0xFF1E293B))
-                            Text("3. Лазер, пробивка и врезка", style = MaterialTheme.typography.labelLarge, color = Color(0xFF10B981), fontWeight = FontWeight.Bold)
-                            var pierceExp by remember { mutableStateOf(false) }
-                            Box {
-                                OutlinedButton(onClick = { pierceExp = true }, modifier = Modifier.fillMaxWidth()) {
-                                    Text("Пробивка: ${selectedPierceMode.label}", maxLines = 1)
-                                }
-                                DropdownMenu(expanded = pierceExp, onDismissRequest = { pierceExp = false }) {
-                                    PierceMode.entries.forEach { pm ->
-                                        DropdownMenuItem(text = { Text(pm.label) }, onClick = { selectedPierceMode = pm; pierceExp = false })
-                                    }
-                                }
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                OutlinedTextField(value = outerLeadIn, onValueChange = { outerLeadIn = it }, label = { Text("Врез нар. мм") }, modifier = Modifier.weight(1f), singleLine = true)
-                                OutlinedTextField(value = holeLeadIn, onValueChange = { holeLeadIn = it }, label = { Text("Врез отв. мм") }, modifier = Modifier.weight(1f), singleLine = true)
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                FilterChip(selected = arcLeadIn, onClick = { arcLeadIn = !arcLeadIn }, label = { Text("Врез по дуге", style = MaterialTheme.typography.labelSmall) }, modifier = Modifier.weight(1f))
-                                FilterChip(selected = sprintLineCut, onClick = { sprintLineCut = !sprintLineCut }, label = { Text("SprintLine", style = MaterialTheme.typography.labelSmall) }, modifier = Modifier.weight(1f))
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                FilterChip(selected = kerfCorrection, onClick = { kerfCorrection = !kerfCorrection }, label = { Text("Корр. реза (Kerf)", style = MaterialTheme.typography.labelSmall) }, modifier = Modifier.weight(1f))
-                                FilterChip(selected = filmEvaporation, onClick = { filmEvaporation = !filmEvaporation }, label = { Text("Испар. плёнки", style = MaterialTheme.typography.labelSmall) }, modifier = Modifier.weight(1f))
-                            }
-
-                            HorizontalDivider(color = Color(0xFF1E293B))
-                            Text("4. Перемычки, переходы и станок", style = MaterialTheme.typography.labelLarge, color = Color(0xFF10B981), fontWeight = FontWeight.Bold)
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                FilterChip(selected = useMicrojoints, onClick = { useMicrojoints = !useMicrojoints }, label = { Text("Микроперемычки", style = MaterialTheme.typography.labelSmall) }, modifier = Modifier.weight(1f))
-                                OutlinedTextField(value = microjointWidthInput, onValueChange = { microjointWidthInput = it }, label = { Text("Перемычка мм") }, modifier = Modifier.weight(1f), singleLine = true)
-                            }
-                            var mjPlaceExp by remember { mutableStateOf(false) }
-                            Box {
-                                OutlinedButton(onClick = { mjPlaceExp = true }, modifier = Modifier.fillMaxWidth()) {
-                                    Text("Место перемычки: ${selectedMicrojointPlacement.label}", maxLines = 1, style = MaterialTheme.typography.labelSmall)
-                                }
-                                DropdownMenu(expanded = mjPlaceExp, onDismissRequest = { mjPlaceExp = false }) {
-                                    MicrojointPlacement.entries.forEach { mp ->
-                                        DropdownMenuItem(text = { Text(mp.label) }, onClick = { selectedMicrojointPlacement = mp; mjPlaceExp = false })
-                                    }
-                                }
-                            }
-
-                            var transExp by remember { mutableStateOf(false) }
-                            Box {
-                                OutlinedButton(onClick = { transExp = true }, modifier = Modifier.fillMaxWidth()) {
-                                    Text("Переход: ${selectedTransitionMode.label}", maxLines = 1)
-                                }
-                                DropdownMenu(expanded = transExp, onDismissRequest = { transExp = false }) {
-                                    TransitionMode.entries.forEach { tm ->
-                                        DropdownMenuItem(text = { Text(tm.label) }, onClick = { selectedTransitionMode = tm; transExp = false })
-                                    }
-                                }
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                                OutlinedTextField(value = posLevelInput, onValueChange = { posLevelInput = it }, label = { Text("Высота Z мм") }, modifier = Modifier.weight(1f), singleLine = true)
-                                FilterChip(selected = prePierceAll, onClick = { prePierceAll = !prePierceAll }, label = { Text("Предпробивка", style = MaterialTheme.typography.labelSmall) }, modifier = Modifier.weight(1f))
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                FilterChip(selected = sheetMeasure, onClick = { sheetMeasure = !sheetMeasure }, label = { Text("Обмер листа", style = MaterialTheme.typography.labelSmall) }, modifier = Modifier.weight(1f))
-                                FilterChip(selected = autoLoadSheet, onClick = { autoLoadSheet = !autoLoadSheet }, label = { Text("Автозагрузка", style = MaterialTheme.typography.labelSmall) }, modifier = Modifier.weight(1f))
-                            }
-                            var loadExp by remember { mutableStateOf(false) }
-                            Box {
-                                OutlinedButton(onClick = { loadExp = true }, modifier = Modifier.fillMaxWidth()) {
-                                    Text("Тип загрузки: ${selectedLoadType.label}", maxLines = 1)
-                                }
-                                DropdownMenu(expanded = loadExp, onDismissRequest = { loadExp = false }) {
-                                    SheetLoadType.entries.forEach { lt ->
-                                        DropdownMenuItem(text = { Text(lt.label) }, onClick = { selectedLoadType = lt; loadExp = false })
-                                    }
-                                }
-                            }
-                            var markExp by remember { mutableStateOf(false) }
-                            Box {
-                                OutlinedButton(onClick = { markExp = true }, modifier = Modifier.fillMaxWidth()) {
-                                    Text("Маркировка: ${selectedMarkingMode.label}", maxLines = 1)
-                                }
-                                DropdownMenu(expanded = markExp, onDismissRequest = { markExp = false }) {
-                                    MarkingMode.entries.forEach { mm ->
-                                        DropdownMenuItem(text = { Text(mm.label) }, onClick = { selectedMarkingMode = mm; markExp = false })
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        ) {
-            CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
 
                 // === БЛОК 7: ШАПКА СТАНКА (🔧 И МЕНЮ ☰) И НИЖНЯЯ НАВИГАЦИЯ ===
                 val scrollState = rememberScrollState()
@@ -1118,7 +1003,6 @@ fun NesterScreen(
                                     }
                                 }
                             }
-
                             // === БЛОК 9: РАБОЧИЙ ХОЛСТ РАСКРОЯ, ПАНЕЛЬ ДЕТАЛИ И СОХРАНЕНИЕ .LST ===
                             if (isNesting) {
                                 Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -1139,7 +1023,7 @@ fun NesterScreen(
                             }
 
                             NestCanvasBox(
-                                modifier = Modifier.fillMaxWidth().height(320.dp),
+                                modifier = Modifier.fillMaxWidth().height(340.dp),
                                 showExpandButton = true,
                                 sW = sW, sH = sH, currentCfg = currentCfg,
                                 placedParts = placedParts, onPlacedPartsChange = ::applyPlacedPartsWithHistory,
@@ -1151,9 +1035,13 @@ fun NesterScreen(
                                 movePartsMode = false,
                                 showLeadIns = showLeadIns, onShowLeadInsChange = { showLeadIns = it },
                                 showCutPath = showCutPath, onShowCutPathChange = { showCutPath = it },
+                                showMicrojointsOverlay = showMicrojointsOverlay, onShowMicrojointsOverlayChange = { showMicrojointsOverlay = it },
                                 zoomScale = zoomScale, onZoomScaleChange = { zoomScale = it },
                                 panOffset = panOffset, onPanOffsetChange = { panOffset = it },
-                                onOpenFullScreen = { isFullScreenCanvas = true },
+                                onOpenFullScreen = {
+                                    (context as? ComponentActivity)?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                                    isFullScreenCanvas = true
+                                },
                                 onOpenSnapDialog = { showSnapDistanceDialog = true },
                                 onDuplicateSelected = ::duplicateSelectedParts,
                                 onRequestDeletePart = { deleteTargetPartIndex = it; showDeleteChoiceDialog = true }
@@ -1202,75 +1090,13 @@ fun NesterScreen(
                                     }
                                 }
                             }
-
-                            // === БЛОК 10: ТРИ КАРТОЧКИ ПОКАЗАТЕЛЕЙ (КИМ, ВЕС, ВРЕМЯ РЕЗКИ) ===
-                            val realPartsCount = placedParts.count { !it.isGridCut }
-
-                            if (placedParts.isNotEmpty()) {
-                                Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    Card(
-                                        modifier = Modifier.weight(1f),
-                                        border = BorderStroke(1.dp, Color(0xFF334155)),
-                                        colors = CardDefaults.cardColors(containerColor = Color(0xFF162032))
-                                    ) {
-                                        Column(modifier = Modifier.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                            Text("КИМ листа", style = MaterialTheme.typography.labelSmall, color = Color(0xFF94A3B8))
-                                            Text(
-                                                text = String.format(Locale.US, "%.1f%%", cachedStats.utilizationPercent),
-                                                style = MaterialTheme.typography.titleMedium,
-                                                fontWeight = FontWeight.ExtraBold,
-                                                color = Color(0xFF10B981)
-                                            )
-                                            Text("$realPartsCount дет.", style = MaterialTheme.typography.labelSmall, color = Color(0xFF64748B))
-                                        }
-                                    }
-
-                                    Card(
-                                        modifier = Modifier.weight(1f),
-                                        border = BorderStroke(1.dp, Color(0xFF334155)),
-                                        colors = CardDefaults.cardColors(containerColor = Color(0xFF162032))
-                                    ) {
-                                        Column(modifier = Modifier.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                            Text("Вес деталей", style = MaterialTheme.typography.labelSmall, color = Color(0xFF94A3B8))
-                                            Text(
-                                                text = String.format(Locale.US, "%.2f кг", cachedStats.partsWeightKg),
-                                                style = MaterialTheme.typography.titleMedium,
-                                                fontWeight = FontWeight.ExtraBold,
-                                                color = Color(0xFF38BDF8)
-                                            )
-                                            Text(String.format(Locale.US, "Лист: %.1f кг", cachedStats.sheetWeightKg), style = MaterialTheme.typography.labelSmall, color = Color(0xFF64748B))
-                                        }
-                                    }
-
-                                    Card(
-                                        modifier = Modifier.weight(1f),
-                                        border = BorderStroke(1.dp, Color(0xFF334155)),
-                                        colors = CardDefaults.cardColors(containerColor = Color(0xFF162032))
-                                    ) {
-                                        Column(modifier = Modifier.padding(8.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-                                            Text("Время резки", style = MaterialTheme.typography.labelSmall, color = Color(0xFF94A3B8))
-                                            val totalSec = (cachedStats.estimatedMinutes * 60.0).toInt()
-                                            val mins = totalSec / 60
-                                            val secs = totalSec % 60
-                                            Text(
-                                                text = "${mins}м ${secs}с",
-                                                style = MaterialTheme.typography.titleMedium,
-                                                fontWeight = FontWeight.ExtraBold,
-                                                color = Color(0xFFF59E0B)
-                                            )
-                                            Text("${cachedStats.totalPierces} врез.", style = MaterialTheme.typography.labelSmall, color = Color(0xFF64748B))
-                                        }
-                                    }
-                                }
-                            }
                         }
                     }
                 }
             }
         }
     }
-
-    // === БЛОК 11: ПОЛНОЭКРАННЫЙ ХОЛСТ РАСКРОЯ ===
+    // === БЛОК 10: ПОЛНОЭКРАННЫЙ АЛЬБОМНЫЙ ХОЛСТ РАСКРОЯ ===
     fun closeFullScreenAndUnlockScroll() {
         zoomScale = 1f
         panOffset = Offset.Zero
@@ -1281,18 +1107,23 @@ fun NesterScreen(
         contourEngraveMode = false
         movePartsMode = false
         isFullScreenCanvas = false
+        (context as? ComponentActivity)?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     }
 
     if (isFullScreenCanvas) {
         Dialog(onDismissRequest = { closeFullScreenAndUnlockScroll() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
-                Column(modifier = Modifier.fillMaxSize().padding(10.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Column(modifier = Modifier.fillMaxSize().padding(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                        Text("Раскрой (${placedParts.count { !it.isGridCut }} дет.)", style = MaterialTheme.typography.labelSmall, modifier = Modifier.weight(1f))
+                        Text(
+                            text = String.format(Locale.US, "Раскрой (%d дет. • КИМ %.1f%%)", placedParts.count { !it.isGridCut }, cachedStats.utilizationPercent),
+                            style = MaterialTheme.typography.labelSmall,
+                            modifier = Modifier.weight(1f)
+                        )
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                            FilledTonalButton(onClick = { undoAction() }, enabled = undoStack.isNotEmpty(), contentPadding = PaddingValues(horizontal = 8.dp)) { Text("↶") }
-                            FilledTonalButton(onClick = { redoAction() }, enabled = redoStack.isNotEmpty(), contentPadding = PaddingValues(horizontal = 8.dp)) { Text("↷") }
-                            Button(onClick = { closeFullScreenAndUnlockScroll() }, contentPadding = PaddingValues(horizontal = 10.dp)) { Text("Свернуть", maxLines = 1) }
+                            FilledTonalButton(onClick = { undoAction() }, enabled = undoStack.isNotEmpty(), contentPadding = PaddingValues(horizontal = 8.dp), modifier = Modifier.height(30.dp)) { Text("↶") }
+                            FilledTonalButton(onClick = { redoAction() }, enabled = redoStack.isNotEmpty(), contentPadding = PaddingValues(horizontal = 8.dp), modifier = Modifier.height(30.dp)) { Text("↷") }
+                            Button(onClick = { closeFullScreenAndUnlockScroll() }, contentPadding = PaddingValues(horizontal = 10.dp), modifier = Modifier.height(30.dp)) { Text("Свернуть", maxLines = 1, style = MaterialTheme.typography.labelSmall) }
                         }
                     }
                     NestCanvasBox(
@@ -1308,6 +1139,7 @@ fun NesterScreen(
                         movePartsMode = movePartsMode, onMovePartsModeChange = { movePartsMode = it },
                         showLeadIns = showLeadIns, onShowLeadInsChange = { showLeadIns = it },
                         showCutPath = showCutPath, onShowCutPathChange = { showCutPath = it },
+                        showMicrojointsOverlay = showMicrojointsOverlay, onShowMicrojointsOverlayChange = { showMicrojointsOverlay = it },
                         zoomScale = zoomScale, onZoomScaleChange = { zoomScale = it },
                         panOffset = panOffset, onPanOffsetChange = { panOffset = it },
                         onOpenFullScreen = {},
@@ -1328,8 +1160,7 @@ fun NesterScreen(
             }
         }
     }
-
-    // === БЛОК 12: ДИАЛОГИ МАГНИТА, УДАЛЕНИЯ, О ПРОГРАММЕ И ЛИЦЕНЗИЯ ===
+    // === БЛОК 11: ДИАЛОГИ МАГНИТА, УДАЛЕНИЯ, О ПРОГРАММЕ И ЛИЦЕНЗИЯ ===
     if (showSnapDistanceDialog) {
         AlertDialog(
             onDismissRequest = { showSnapDistanceDialog = false },
@@ -1415,7 +1246,7 @@ fun NesterScreen(
     }
 }
 
-// === БЛОК 13: МИНИАТЮРА-ПРЕВЬЮ КОНТУРА ДЕТАЛИ В БИБЛИОТЕКЕ ===
+// === БЛОК 12: МИНИАТЮРА-ПРЕВЬЮ КОНТУРА ДЕТАЛИ В БИБЛИОТЕКЕ ===
 @Composable
 fun PartPreviewThumbnail(part: DxfPart, modifier: Modifier = Modifier) {
     Surface(
@@ -1460,6 +1291,9 @@ fun PartPreviewThumbnail(part: DxfPart, modifier: Modifier = Modifier) {
         }
     }
 }
+
+
+
 
 
 
