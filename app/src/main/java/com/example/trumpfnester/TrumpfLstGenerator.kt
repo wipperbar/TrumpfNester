@@ -396,6 +396,8 @@ object TrumpfLstGenerator {
                 }
                 return@forEachIndexed
             }
+
+
             val isHole = contour.isHole
             val rawCcw = isContourCcw(contour)
             val needReverse = when (config.contourDirection) {
@@ -540,7 +542,6 @@ object TrumpfLstGenerator {
         sb.appendLine("STOP_TEXT")
     }
     // === END БЛОК 3 ===
-
     // === БЛОК 4: ГЕОМЕТРИЧЕСКИЕ ФУНКЦИИ (ОБХОД CW/CCW, СМЕЩЕНИЕ КЕРФА, ВРЕЗКА И ПЕРЕМЫЧКИ) ===
     private fun reverseContourEntities(contour: DxfContour): DxfContour {
         val rev = contour.entities.asReversed().map { e ->
@@ -594,13 +595,14 @@ object TrumpfLstGenerator {
                     val iRel = entity.center.x - curX
                     val jRel = entity.center.y - curY
                     val sweep = (entity.endAngleDeg - entity.startAngleDeg + 360.0) % 360.0
-                    val gCode = if (sweep  entity.startAngleDeg) "G03" else "G02"
+                    val gCode = if (sweep > entity.startAngleDeg) "G03" else "G02"
                     sb.appendLine("${nextN()}$gCode X${f3(dx)}Y${f3(dy)}I${f3(iRel)}J${f3(jRel)}")
                     entity.end.x to entity.end.y
                 }
             }
         }
     }
+
     private fun computePiercePointFromEntities(
         entities: List<DxfEntity>,
         startPt: Point2D,
@@ -669,19 +671,7 @@ object TrumpfLstGenerator {
         }
         return bestIdx
     }
-
-    fun applySavedFileName(rawLst: String, savedFileName: String): String {
-        val cleanName = savedFileName.trim().ifEmpty { "TRUMPF3030.LST" }
-        val baseUpper = cleanName.substringBeforeLast('.').uppercase(Locale.US).ifEmpty { "TRUMPF3030" }
-        return rawLst.replace(Regex("""^(DA,')[^']+('.*)$""", RegexOption.MULTILINE)) { m ->
-            val oldName = m.groupValues[1]
-            if (oldName.startsWith("SP") || oldName.startsWith("G")) m.value
-            else "${m.groupValues[1]}$baseUpper.LST${m.groupValues[2]}"
-        }
-    }
-}
-// === END БЛОК 4 ===
-  
+    // === END БЛОК 4 ===
 
     // === БЛОК 5: ОБМЕН БЛОКАМИ КОДА С РЕДАКТОРОМ .LST ===
     fun applySavedFileName(lstText: String, rawFileName: String): String {
@@ -821,7 +811,5 @@ object TrumpfLstGenerator {
         }
         return out.toString()
     }
+    // === END БЛОК 5 ===
 }
-
-
-
