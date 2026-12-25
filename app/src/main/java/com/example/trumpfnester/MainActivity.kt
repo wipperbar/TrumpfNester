@@ -340,20 +340,17 @@ fun NesterScreen(
         }
     }
 
-    fun toggleMirrorPart(axis: String) {
-        val sel = selectedIndices.filter { it in placedParts.indices && !placedParts[it].isGridCut }
-        if (sel.isEmpty()) return
+    fun toggleMirrorPart(idx: Int, mirrorXAxis: Boolean) {
+        if (idx !in placedParts.indices || placedParts[idx].isGridCut) return
         val updated = placedParts.toMutableList()
-        sel.forEach { idx ->
-            val p = updated[idx]
-            val oldB = getPartBoundsMm(p)
-            val cand = if (axis == "X") p.copy(mirrorX = !p.mirrorX) else p.copy(mirrorY = !p.mirrorY)
-            val newB = getPartBoundsMm(cand)
-            updated[idx] = cand.copy(
-                x = (cand.x + (oldB[0] - newB[0])).coerceIn(0.0, sW.toDouble()),
-                y = (cand.y + (oldB[1] - newB[1])).coerceIn(0.0, sH.toDouble())
-            )
-        }
+        val p = updated[idx]
+        val oldB = getPartBoundsMm(p)
+        val cand = if (mirrorXAxis) p.copy(mirrorX = !p.mirrorX) else p.copy(mirrorY = !p.mirrorY)
+        val newB = getPartBoundsMm(cand)
+        updated[idx] = cand.copy(
+            x = (cand.x + (oldB[0] - newB[0])).coerceIn(0.0, sW.toDouble()),
+            y = (cand.y + (oldB[1] - newB[1])).coerceIn(0.0, sH.toDouble())
+        )
         applyPlacedPartsWithHistory(updated)
     }
 
@@ -384,6 +381,8 @@ fun NesterScreen(
             Toast.makeText(context, "Дальше примагнитить нельзя (граница листа или деталь)", Toast.LENGTH_SHORT).show()
         }
     }
+
+
 
     // === БЛОК 5: ЗАГРУЗКА И ЭКСПОРТ ФАЙЛОВ (.DXF, .DWG, .CDR, .SVG, .LST) ===
     fun resolveDisplayName(uri: Uri): String {
@@ -888,7 +887,7 @@ fun NesterScreen(
                                     .verticalScroll(rememberScrollState()),
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                // === БЛОК 8: ИМПОРТ ЧЕРТЕЖЕЙ, ПЛАШКА РЕЖИМА И БИБЛИОТЕКА ДЕТАЛЕЙ С ПРЕВЬЮ ===
+        // === БЛОК 8: ИМПОРТ ЧЕРТЕЖЕЙ, ПЛАШКА РЕЖИМА И БИБЛИОТЕКА ДЕТАЛЕЙ С ПРЕВЬЮ ===
                                 if (selectedTab == 0) {
                                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         Button(
@@ -1158,4 +1157,81 @@ fun NesterScreen(
             }
         }
     }
+
+    if (showAboutDialog) {
+        AlertDialog(
+            onDismissRequest = { showAboutDialog = false },
+            title = { Text("YVS Trumpf Laser Nester") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Версия: $appVersionName", fontWeight = FontWeight.Bold)
+                    Text("Мобильная CAD/CAM-система раскроя листового металла и генерации программ для станков лазерной резки TRUMPF TruLaser 3030 (3200 Вт).")
+                    Text("Автор и разработчик: YV Code Logic Lab", fontWeight = FontWeight.SemiBold)
+                    Text("wipperbar@gmail.com", color = MaterialTheme.colorScheme.primary)
+                }
+            },
+            confirmButton = { TextButton(onClick = { showAboutDialog = false }) { Text("Закрыть") } }
+        )
+    }
+
+    if (showLicenseDialog) {
+        AlertDialog(
+            onDismissRequest = { showLicenseDialog = false },
+            title = { Text("Лицензионное соглашение") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("© 2026 YV Code Logic Lab. Все права защищены.", fontWeight = FontWeight.Bold)
+                    Text("Программное обеспечение YVS TLN распространяется «как есть» для инженерного раскроя и подготовки УП .LST.")
+                }
+            },
+            confirmButton = { TextButton(onClick = { showLicenseDialog = false }) { Text("Принято") } }
+        )
+    }
+}
+}
+// === БЛОК 12: МИНИАТЮРА-ПРЕВЬЮ КОНТУРА ДЕТАЛИ В БИБЛИОТЕКЕ ===
+@Composable
+fun PartPreviewThumbnail(part: DxfPart, modifier: Modifier = Modifier) {
+    Surface(
+        modifier = modifier,
+        color = Color(0xFF090D16),
+        shape = RoundedCornerShape(6.dp),
+        border = BorderStroke(1.dp, Color(0xFF334155))
+    ) {
+        Canvas(modifier = Modifier.fillMaxSize().padding(5.dp)) {
+            val pw = part.width.coerceAtLeast(0.1).toFloat()
+            val ph = part.height.coerceAtLeast(0.1).toFloat()
+            val sc = minOf(size.width / pw, size.height / ph)
+            val offX = (size.width - pw * sc) / 2f
+            val offY = (size.height - ph * sc) / 2f
+
+            fun mapPt(x: Double, y: Double): Offset =
+                Offset(offX + (x * sc).toFloat(), offY + ((part.height - y) * sc).toFloat())
+
+            part.contours.forEach { c ->
+                val col = when {
+                    c.isEngraving -> Color(0xFFFACC15)
+                    c.isHole -> Color(0xFF38BDF8)
+                    else -> Color(0xFF10B981)
+                }
+                c.entities.forEach { ent ->
+                    when (ent) {
+                        is DxfEntity.Line -> drawLine(col, mapPt(ent.start.x, ent.start.y), mapPt(ent.end.x, ent.end.y), strokeWidth = 1.6f)
+                        is DxfEntity.Arc -> {
+                            val ctr = mapPt(ent.center.x, ent.center.y)
+                            val rPx = (ent.radius * sc).toFloat()
+                            if (ent.isFullCircle) {
+                                drawCircle(col, radius = rPx, center = ctr, style = Stroke(width = 1.6f))
+                            } else {
+                                val sweep = ((ent.endAngleDeg - ent.startAngleDeg + 360.0) % 360.0).toFloat()
+                                val start = (-ent.startAngleDeg).toFloat()
+                                drawArc(col, startAngle = start, sweepAngle = -sweep, useCenter = false, topLeft = Offset(ctr.x - rPx, ctr.y - rPx), size = Size(rPx * 2f, rPx * 2f), style = Stroke(width = 1.6f))
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
 
