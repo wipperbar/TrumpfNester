@@ -382,8 +382,33 @@ fun NesterScreen(
         }
     }
 
+    // === БЛОК 5: ТРАНСЛИТЕРАЦИЯ КИРИЛЛИЦЫ, ЗАГРУЗКА И ЭКСПОРТ ФАЙЛОВ (.DXF, .DWG, .CDR, .SVG, .LST) ===
+    fun transliterateCyrillicToAscii(input: String): String {
+        val map = mapOf(
+            'а' to "a", 'б' to "b", 'в' to "v", 'г' to "g", 'д' to "d", 'е' to "e", 'ё' to "yo",
+            'ж' to "zh", 'з' to "z", 'и' to "i", 'й' to "y", 'к' to "k", 'л' to "l", 'м' to "m",
+            'н' to "n", 'о' to "o", 'п' to "p", 'р' to "r", 'с' to "s", 'т' to "t", 'у' to "u",
+            'ф' to "f", 'х' to "kh", 'ц' to "ts", 'ч' to "ch", 'ш' to "sh", 'щ' to "shch",
+            'ъ' to "", 'ы' to "y", 'ь' to "", 'э' to "e", 'ю' to "yu", 'я' to "ya",
+            'і' to "i", 'ў' to "u",
+            'А' to "A", 'Б' to "B", 'В' to "V", 'Г' to "G", 'Д' to "D", 'Е' to "E", 'Ё' to "Yo",
+            'Ж' to "Zh", 'З' to "Z", 'И' to "I", 'Й' to "Y", 'К' to "K", 'Л' to "L", 'М' to "M",
+            'Н' to "N", 'О' to "O", 'П' to "P", 'Р' to "R", 'С' to "S", 'Т' to "T", 'У' to "U",
+            'Ф' to "F", 'Х' to "Kh", 'Ц' to "Ts", 'Ч' to "Ch", 'Ш' to "Sh", 'Щ' to "Shch",
+            'Ъ' to "", 'Ы' to "Y", 'Ь' to "", 'Э' to "E", 'Ю' to "Yu", 'Я' to "Ya",
+            'І' to "I", 'Ў' to "U"
+        )
+        val sb = StringBuilder()
+        for (ch in input) {
+            sb.append(map[ch] ?: ch)
+        }
+        return sb.toString()
+            .replace(Regex("[^A-Za-z0-9_.-]"), "_")
+            .replace(Regex("_+"), "_")
+            .trim('_')
+            .ifEmpty { "TRUMPF3030" }
+    }
 
-    // === БЛОК 5: ЗАГРУЗКА И ЭКСПОРТ ФАЙЛОВ (.DXF, .DWG, .CDR, .SVG, .LST) ===
     fun resolveDisplayName(uri: Uri): String {
         var name = ""
         try {
@@ -418,6 +443,9 @@ fun NesterScreen(
                     CadFileParser.parseAll(stream, fileName, 1)
                 }.orEmpty()
                 if (parsedParts.isNotEmpty()) {
+                    if (loadedLstFileName == null) {
+                        loadedLstFileName = fileName
+                    }
                     val startIdx = libraryParts.size
                     libraryParts = libraryParts + parsedParts
                     val newQty = libraryQtyInputs.toMutableMap()
@@ -443,6 +471,7 @@ fun NesterScreen(
             Toast.makeText(context, "Ошибка открытия файла: ${e.message}", Toast.LENGTH_LONG).show()
         }
     }
+
     LaunchedEffect(incomingUri) {
         if (incomingUri != null) {
             handleOpenedUri(incomingUri)
@@ -459,15 +488,17 @@ fun NesterScreen(
     val lstSaver = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument("application/octet-stream")) { uri ->
         if (uri != null) {
             try {
-                val outName = resolveDisplayName(uri)
+                val rawOutName = resolveDisplayName(uri)
+                val stem = transliterateCyrillicToAscii(rawOutName.substringBeforeLast('.'))
+                val safeOutName = "$stem.lst"
                 val baseLst = if (selectedTab == 3 && rawLstCodeText.isNotBlank()) {
                     rawLstCodeText
                 } else {
-                    TrumpfLstGenerator.generateLst(outName.substringBeforeLast('.'), currentCfg, activeNestParts, placedParts)
+                    TrumpfLstGenerator.generateLst(stem, currentCfg, activeNestParts, placedParts)
                 }
-                val finalLst = TrumpfLstGenerator.applySavedFileName(baseLst, outName)
+                val finalLst = TrumpfLstGenerator.applySavedFileName(baseLst, safeOutName)
                 context.contentResolver.openOutputStream(uri)?.bufferedWriter()?.use { it.write(finalLst) }
-                Toast.makeText(context, "Сохранено: $outName", Toast.LENGTH_SHORT).show()
+                Toast.makeText(context, "Сохранено: $safeOutName", Toast.LENGTH_SHORT).show()
             } catch (e: Exception) {
                 Toast.makeText(context, "Ошибка сохранения .LST: ${e.message}", Toast.LENGTH_LONG).show()
             }
@@ -485,6 +516,7 @@ fun NesterScreen(
             }
         }
     }
+
 
     
     // === БЛОК 6: ВЫДВИЖНАЯ ПРАВАЯ ШТОРКА НАСТРОЕК (🔧) И СТАТИСТИКИ РЕЗКИ ===
@@ -1026,7 +1058,7 @@ fun NesterScreen(
                                         }
                                     }
                                 }
-                                // === БЛОК 9: РАБОЧИЙ ХОЛСТ РАСКРОЯ, ПАНЕЛЬ ДЕТАЛИ И СОХРАНЕНИЕ .LST ===
+                                     // === БЛОК 9: РАБОЧИЙ ХОЛСТ РАСКРОЯ, ПАНЕЛЬ ДЕТАЛИ И СОХРАНЕНИЕ .LST ===
                                 if (isNesting) {
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color(0xFF38BDF8))
@@ -1054,15 +1086,11 @@ fun NesterScreen(
                                     showMicrojointsOverlay = showMicrojointsOverlay, onShowMicrojointsOverlayChange = { showMicrojointsOverlay = it },
                                     zoomScale = zoomScale, onZoomScaleChange = { zoomScale = it },
                                     panOffset = panOffset, onPanOffsetChange = { panOffset = it },
-                                    onOpenFullScreen = {
-                                        (context as? ComponentActivity)?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                                        isFullScreenCanvas = true
-                                    },
+                                    onOpenFullScreen = { isFullScreenCanvas = true },
                                     onOpenSnapDialog = { showSnapDistanceDialog = true },
                                     onDuplicateSelected = ::duplicateSelectedParts,
                                     onRequestDeletePart = { deleteTargetPartIndex = it; showDeleteChoiceDialog = true }
                                 )
-
                                 SelectedPartControls(
                                     placedParts = placedParts, selectedIndices = selectedIndices,
                                     onPlacedPartsChange = ::applyPlacedPartsWithHistory, onSelectedIndicesChange = { selectedIndices = it },
@@ -1086,8 +1114,11 @@ fun NesterScreen(
                                         }
                                         Button(
                                             onClick = {
-                                                val baseName = (loadedLstFileName?.substringBeforeLast('.') ?: "TRUMPF3030").replace(Regex("[^A-Za-z0-9_]"), "_").ifEmpty { "TRUMPF3030" }
-                                                lstSaver.launch("$baseName.lst")
+                                                val rawBase = loadedLstFileName?.substringBeforeLast('.')
+                                                    ?: placedParts.firstOrNull { !it.isGridCut }?.part?.name
+                                                    ?: "TRUMPF3030"
+                                                val safeBase = transliterateCyrillicToAscii(rawBase)
+                                                lstSaver.launch("$safeBase.lst")
                                             },
                                             modifier = Modifier.weight(1f),
                                             colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF10B981), contentColor = Color(0xFF090D16))
@@ -1101,13 +1132,11 @@ fun NesterScreen(
             }
         }
     }
-
-    // === БЛОК 10: ПОЛНОЭКРАННЫЙ АЛЬБОМНЫЙ ХОЛСТ РАСКРОЯ ===
+    // === БЛОК 10: ПОЛНОЭКРАННЫЙ ХОЛСТ РАСКРОЯ ===
     fun closeFullScreenAndUnlockScroll() {
         zoomScale = 1f; panOffset = Offset.Zero; selectedIndices = emptySet()
         boxSelectMode = false; multiSelectTapMode = false; hatchTapMode = false; contourEngraveMode = false; movePartsMode = false
         isFullScreenCanvas = false
-        (context as? ComponentActivity)?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     }
 
     if (isFullScreenCanvas) {
@@ -1156,6 +1185,7 @@ fun NesterScreen(
             }
         }
     }
+
     // === БЛОК 11: ДИАЛОГИ МАГНИТА, УДАЛЕНИЯ, О ПРОГРАММЕ И ЛИЦЕНЗИЯ ===
     if (showSnapDistanceDialog) {
         AlertDialog(
