@@ -1,5 +1,6 @@
 package com.example.trumpfnester
 
+// === БЛОК 1: ГЕОМЕТРИЧЕСКИЕ ПРИМИТИВЫ, МОДЕЛИ ДЕТАЛЕЙ И ПЕРЕЧИСЛЕНИЯ РЕЖИМОВ ===
 data class Point2D(val x: Double, val y: Double)
 
 sealed class DxfEntity {
@@ -96,6 +97,13 @@ enum class NestOrientation(val label: String) {
     ALONG_X("Вдоль листа (0°)"),
     ACROSS_Y("Поперёк листа (90°)")
 }
+
+enum class MicrojointPlacement(val label: String) {
+    END_OF_CUT("В конце реза"),
+    END_AND_OPPOSITE("В конце и в противоположном углу")
+}
+
+// === БЛОК 2: КОНФИГУРАЦИЯ ЛИСТА И ТЕХНОЛОГИЧЕСКИЕ ТАБЛИЦЫ TRUMPF ===
 data class SheetConfig(
     val sheetWidth: Double = 2500.0,
     val sheetHeight: Double = 1250.0,
@@ -113,6 +121,8 @@ data class SheetConfig(
     val transitionMode: TransitionMode = TransitionMode.LIFT_HEAD,
     val posLevel: Double = 40.0,
     val useMicrojoints: Boolean = true,
+    val microjointWidthMm: Double = 0.40,
+    val microjointPlacement: MicrojointPlacement = MicrojointPlacement.END_OF_CUT,
     val prePierceAll: Boolean = true,
     val sheetMeasure: Boolean = false,
     val autoLoadSheet: Boolean = true,
