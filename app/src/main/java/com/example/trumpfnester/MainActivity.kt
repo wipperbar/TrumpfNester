@@ -1173,8 +1173,7 @@ fun NesterScreen(
     // === END БЛОК 9 ===
 
 
-
-      // === БЛОК 10: ПОЛНОЭКРАННЫЙ ХОЛСТ РАСКРОЯ С ВЫДВИЖНОЙ ПРАВОЙ ПАНЕЛЬЮ ДЕТАЛИ ===
+    // === БЛОК 10: ПОЛНОЭКРАННЫЙ ХОЛСТ РАСКРОЯ (СНИЗУ В ВЕРТИКАЛЬНОЙ / ВЕРХНЕЙ ПОЛОСОЙ В ГОРИЗОНТАЛЬНОЙ ОРИЕНТАЦИИ) ===
     var showFullScreenPartDrawer by remember { mutableStateOf(false) }
 
     LaunchedEffect(selectedIndices) {
@@ -1192,6 +1191,7 @@ fun NesterScreen(
     }
 
     if (isFullScreenCanvas) {
+        val isFullLandscape = androidx.compose.ui.platform.LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
         Dialog(onDismissRequest = { closeFullScreenAndUnlockScroll() }, properties = DialogProperties(usePlatformDefaultWidth = false)) {
             Surface(modifier = Modifier.fillMaxSize(), color = MaterialTheme.colorScheme.background) {
                 Column(modifier = Modifier.fillMaxSize().padding(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -1237,33 +1237,137 @@ fun NesterScreen(
                             onRequestDeletePart = { deleteTargetPartIndex = it; showDeleteChoiceDialog = true }
                         )
 
-                        androidx.compose.animation.AnimatedVisibility(
-                            visible = showFullScreenPartDrawer,
-                            modifier = Modifier.align(Alignment.CenterEnd).fillMaxHeight().widthIn(max = 320.dp).fillMaxWidth(0.75f)
-                        ) {
-                            Surface(
-                                modifier = Modifier.fillMaxSize(),
-                                color = Color(0xF2111827),
-                                shape = RoundedCornerShape(topStart = 12.dp, bottomStart = 12.dp),
-                                border = BorderStroke(1.dp, Color(0xFF38BDF8))
+                        if (isFullLandscape) {
+                            // В горизонтальной ориентации: компактная верхняя полоса-слайдер над листом раскладки
+                            androidx.compose.animation.AnimatedVisibility(
+                                visible = showFullScreenPartDrawer,
+                                modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()
                             ) {
-                                Column(
-                                    modifier = Modifier.fillMaxSize().padding(8.dp).verticalScroll(rememberScrollState()),
-                                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                                val firstSelIdx = selectedIndices.firstOrNull { it in placedParts.indices && !placedParts[it].isGridCut }
+                                val selPart = firstSelIdx?.let { placedParts[it] }
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    color = Color(0xF0111827),
+                                    shape = RoundedCornerShape(bottomStart = 10.dp, bottomEnd = 10.dp),
+                                    border = BorderStroke(1.dp, Color(0xFF38BDF8))
                                 ) {
-                                    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
-                                        Text("Свойства детали", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = Color(0xFF38BDF8))
-                                        TextButton(onClick = { showFullScreenPartDrawer = false }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("Скрыть ✕") }
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .androidx.compose.foundation.horizontalScroll(rememberScrollState())
+                                            .padding(horizontal = 8.dp, vertical = 5.dp),
+                                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                        verticalAlignment = Alignment.CenterVertically
+                                    ) {
+                                        if (selPart != null && firstSelIdx != null) {
+                                            Text(
+                                                text = "#${firstSelIdx + 1} ${selPart.part.name} (${selPart.rotationAngle.toInt()}°)",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                fontWeight = FontWeight.Bold,
+                                                color = Color(0xFF38BDF8),
+                                                maxLines = 1
+                                            )
+                                            FilledTonalButton(
+                                                onClick = {
+                                                    val mut = placedParts.toMutableList()
+                                                    selectedIndices.filter { it in mut.indices && !mut[it].isGridCut }.forEach { i ->
+                                                        mut[i] = mut[i].copy(rotationAngle = (mut[i].rotationAngle + 45.0) % 360.0)
+                                                    }
+                                                    applyPlacedPartsWithHistory(mut)
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 8.dp),
+                                                modifier = Modifier.height(28.dp)
+                                            ) { Text("+45°", style = MaterialTheme.typography.labelSmall) }
+                                            FilledTonalButton(
+                                                onClick = {
+                                                    val mut = placedParts.toMutableList()
+                                                    selectedIndices.filter { it in mut.indices && !mut[it].isGridCut }.forEach { i ->
+                                                        mut[i] = mut[i].copy(rotationAngle = (mut[i].rotationAngle + 90.0) % 360.0)
+                                                    }
+                                                    applyPlacedPartsWithHistory(mut)
+                                                },
+                                                contentPadding = PaddingValues(horizontal = 8.dp),
+                                                modifier = Modifier.height(28.dp)
+                                            ) { Text("+90°", style = MaterialTheme.typography.labelSmall) }
+                                            FilledTonalButton(
+                                                onClick = { toggleMirrorPart(firstSelIdx, true) },
+                                                contentPadding = PaddingValues(horizontal = 8.dp),
+                                                modifier = Modifier.height(28.dp)
+                                            ) { Text("Зерк. X", style = MaterialTheme.typography.labelSmall) }
+                                            FilledTonalButton(
+                                                onClick = { toggleMirrorPart(firstSelIdx, false) },
+                                                contentPadding = PaddingValues(horizontal = 8.dp),
+                                                modifier = Modifier.height(28.dp)
+                                            ) { Text("Зерк. Y", style = MaterialTheme.typography.labelSmall) }
+                                            FilledTonalButton(
+                                                onClick = { movePartCutOrder(firstSelIdx, -1) },
+                                                enabled = firstSelIdx > 0,
+                                                contentPadding = PaddingValues(horizontal = 8.dp),
+                                                modifier = Modifier.height(28.dp)
+                                            ) { Text("▲ Раньше", style = MaterialTheme.typography.labelSmall) }
+                                            FilledTonalButton(
+                                                onClick = { movePartCutOrder(firstSelIdx, 1) },
+                                                enabled = firstSelIdx < placedParts.lastIndex,
+                                                contentPadding = PaddingValues(horizontal = 8.dp),
+                                                modifier = Modifier.height(28.dp)
+                                            ) { Text("▼ Позже", style = MaterialTheme.typography.labelSmall) }
+                                            FilledTonalButton(
+                                                onClick = { duplicateSelectedParts() },
+                                                contentPadding = PaddingValues(horizontal = 8.dp),
+                                                modifier = Modifier.height(28.dp)
+                                            ) { Text("Копия", style = MaterialTheme.typography.labelSmall) }
+                                            FilledTonalButton(
+                                                onClick = { showSnapDistanceDialog = true },
+                                                contentPadding = PaddingValues(horizontal = 8.dp),
+                                                modifier = Modifier.height(28.dp)
+                                            ) { Text("Магнит", style = MaterialTheme.typography.labelSmall) }
+                                            Button(
+                                                onClick = { deleteTargetPartIndex = firstSelIdx; showDeleteChoiceDialog = true },
+                                                colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                                                contentPadding = PaddingValues(horizontal = 8.dp),
+                                                modifier = Modifier.height(28.dp)
+                                            ) { Text("Удалить", style = MaterialTheme.typography.labelSmall) }
+                                        } else {
+                                            Text("Выберите деталь на листе для управления", style = MaterialTheme.typography.labelSmall, color = Color(0xFF94A3B8))
+                                        }
+                                        TextButton(
+                                            onClick = { showFullScreenPartDrawer = false },
+                                            contentPadding = PaddingValues(horizontal = 6.dp),
+                                            modifier = Modifier.height(28.dp)
+                                        ) { Text("✕", color = Color(0xFFF1F5F9)) }
                                     }
-                                    SelectedPartControls(
-                                        placedParts = placedParts, selectedIndices = selectedIndices,
-                                        onPlacedPartsChange = ::applyPlacedPartsWithHistory, onSelectedIndicesChange = { selectedIndices = it },
-                                        onToggleMirror = ::toggleMirrorPart,
-                                        onDuplicateSelected = ::duplicateSelectedParts,
-                                        onMoveCutOrder = ::movePartCutOrder,
-                                        onOpenSnapDialog = { showSnapDistanceDialog = true },
-                                        onRequestDeletePart = { deleteTargetPartIndex = it; showDeleteChoiceDialog = true }
-                                    )
+                                }
+                            }
+                        } else {
+                            // В вертикальной ориентации: панель свойств выезжает СНИЗУ поверх свободной области, не уменьшая лист
+                            androidx.compose.animation.AnimatedVisibility(
+                                visible = showFullScreenPartDrawer,
+                                modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
+                            ) {
+                                Surface(
+                                    modifier = Modifier.fillMaxWidth().heightIn(max = 260.dp),
+                                    color = Color(0xF2111827),
+                                    shape = RoundedCornerShape(topStart = 12.dp, topEnd = 12.dp),
+                                    border = BorderStroke(1.dp, Color(0xFF38BDF8))
+                                ) {
+                                    Column(
+                                        modifier = Modifier.fillMaxWidth().padding(8.dp).verticalScroll(rememberScrollState()),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                                            Text("Свойства детали", style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold, color = Color(0xFF38BDF8))
+                                            TextButton(onClick = { showFullScreenPartDrawer = false }, contentPadding = PaddingValues(horizontal = 6.dp)) { Text("Скрыть ✕") }
+                                        }
+                                        SelectedPartControls(
+                                            placedParts = placedParts, selectedIndices = selectedIndices,
+                                            onPlacedPartsChange = ::applyPlacedPartsWithHistory, onSelectedIndicesChange = { selectedIndices = it },
+                                            onToggleMirror = ::toggleMirrorPart,
+                                            onDuplicateSelected = ::duplicateSelectedParts,
+                                            onMoveCutOrder = ::movePartCutOrder,
+                                            onOpenSnapDialog = { showSnapDistanceDialog = true },
+                                            onRequestDeletePart = { deleteTargetPartIndex = it; showDeleteChoiceDialog = true }
+                                        )
+                                    }
                                 }
                             }
                         }
