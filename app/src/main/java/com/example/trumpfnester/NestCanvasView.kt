@@ -1,14 +1,15 @@
 package com.example.trumpfnester
 
 import android.graphics.Paint
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.calculatePan
 import androidx.compose.foundation.gestures.calculateZoom
-import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -28,178 +29,168 @@ import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
 import androidx.compose.ui.unit.dp
-import java.util.Locale
-import kotlin.math.abs
-import kotlin.math.atan2
-import kotlin.math.cos
-import kotlin.math.hypot
-import kotlin.math.roundToInt
-import kotlin.math.sin
+import kotlin.math.*
 
-// === БЛОК 1: РАСЧЁТ ГАБАРИТОВ ДЕТАЛИ И ВЫСОКОТОЧНЫХ ПОЛИГОНОВ КОНТУРА ===
-fun getPartBoundsMm(p: PlacedPart): List<Double> {
-    val rad = Math.toRadians(p.rotationAngle)
+// === БЛОК 1: ТОЧНЫЙ РАСЧЁТ ГАБАРИТОВ ДЕТАЛИ С УЧЁТОМ ПОВОРОТА И ЗЕРКАЛА ===
+fun getPartBoundsMm(placed: PlacedPart): DoubleArray {
+    val rad = Math.toRadians(placed.rotationAngle)
     val cosA = cos(rad)
     val sinA = sin(rad)
-    val mx = if (p.mirrorX) -1.0 else 1.0
-    val my = if (p.mirrorY) -1.0 else 1.0
-    val corners = listOf(
-        0.0 to 0.0,
-        p.part.width * mx to 0.0,
-        0.0 to p.part.height * my,
-        p.part.width * mx to p.part.height * my
-    ).map { (cx, cy) -> (p.x + cx * cosA - cy * sinA) to (p.y + cx * sinA + cy * cosA) }
-    return listOf(
-        corners.minOf { it.first },
-        corners.minOf { it.second },
-        corners.maxOf { it.first },
-        corners.maxOf { it.second }
-    )
-}
+    val mx = if (placed.mirrorX) -1.0 else 1.0
+    val my = if (placed.mirrorY) -1.0 else 1.0
+    var minX = Double.POSITIVE_INFINITY
+    var minY = Double.POSITIVE_INFINITY
+    var maxX = Double.NEGATIVE_INFINITY
+    var maxY = Double.NEGATIVE_INFINITY
 
-private fun contourToPolygon(contour: DxfContour): List<Point2D> {
-    val poly = mutableListOf<Point2D>()
-    contour.entities.forEach { ent ->
-        when (ent) {
-            is DxfEntity.Line -> {
-                if (poly.isEmpty()) poly.add(ent.start)
-                poly.add(ent.end)
-            }
-            is DxfEntity.Arc -> {
-                val steps = if (ent.isFullCircle) 72 else 36
-                val startRad = Math.toRadians(ent.startAngleDeg)
-                val sweepDeg = if (ent.isFullCircle) 360.0 else ((ent.endAngleDeg - ent.startAngleDeg + 360.0) % 360.0)
-                for (i in 0..steps) {
-                    val a = startRad + Math.toRadians(sweepDeg * i / steps)
-                    poly.add(Point2D(ent.center.x + ent.radius * cos(a), ent.center.y + ent.radius * sin(a)))
+    fun addPt(lx: Double, ly: Double) {
+        val sx = lx * mx
+        val sy = ly * my
+        val wx = placed.x + (sx * cosA - sy * sinA)
+        val wy = placed.y + (sx * sinA + sy * cosA)
+        if (wx < minX) minX = wx
+        if (wy < minY) minY = wy
+        if (wx > maxX) maxX = wx
+        if (wy > maxY) maxY = wy
+    }
+
+    var hasGeo = false
+    placed.part.contours.forEach { c ->
+        c.entities.forEach { e ->
+            hasGeo = true
+            when (e) {
+                is DxfEntity.Line -> {
+                    addPt(e.start.x, e.start.y)
+                    addPt(e.end.x, e.end.y)
+                }
+                is DxfEntity.Arc -> {
+                    if (e.isFullCircle) {
+                        for (k in 0 until 16) {
+                            val a = 2.0 * Math.PI * k / 16.0
+                            addPt(e.center.x + e.radius * cos(a), e.center.y + e.radius * sin(a))
+                        }
+                    } else {
+                        val sweep = ((e.endAngleDeg - e.startAngleDeg + 360.0) % 360.0)
+                        for (k in 0..12) {
+                            val a = Math.toRadians(e.startAngleDeg + sweep * k / 12.0)
+                            addPt(e.center.x + e.radius * cos(a), e.center.y + e.radius * sin(a))
+                        }
+                    }
                 }
             }
         }
     }
-    return poly
-}
 
-private fun isPointInPolygon(px: Double, py: Double, poly: List<Point2D>): Boolean {
-    if (poly.size < 3) return false
-    var inside = false
-    var j = poly.size - 1
-    for (i in poly.indices) {
-        val xi = poly[i].x; val yi = poly[i].y
-        val xj = poly[j].x; val yj = poly[j].y
-        val intersect = ((yi > py) != (yj > py)) && (px < (xj - xi) * (py - yi) / ((yj - yi).takeIf { abs(it) > 1e-9 } ?: 1e-9) + xi)
-        if (intersect) inside = !inside
-        j = i
+    if (!hasGeo) {
+        addPt(0.0, 0.0)
+        addPt(placed.part.width, 0.0)
+        addPt(placed.part.width, placed.part.height)
+        addPt(0.0, placed.part.height)
     }
-    return inside
+    return doubleArrayOf(minX, minY, maxX, maxY)
 }
-
 // === END БЛОК 1 ===
 
-// === БЛОК 2: КОНФИГУРАЦИЯ ЛИСТА TRUMPF, НАПРАВЛЕНИЕ РЕЗКИ И СТАТИСТИКА ===
-enum class ContourCutDirection(val label: String) {
-    AUTO("Авто (стандарт TRUMPF)"),
-    CLOCKWISE("По часовой стрелке"),
-    COUNTER_CLOCKWISE("Против часовой стрелки")
-}
-
-enum class PartCutSequenceMode(val label: String) {
-    SNAKE_Y("Змейкой по оси Y (от нуля вверх)"),
-    SNAKE_X("Змейкой по оси X (от нуля вбок)"),
-    ROWS_FROM_ZERO_Y("Строго рядами от нуля по Y"),
-    ROWS_FROM_ZERO_X("Строго рядами от нуля по X")
-}
-
-data class SheetConfig(
-    val sheetWidth: Double = 2500.0,
-    val sheetHeight: Double = 1250.0,
-    val thickness: Double = 2.0,
-    val metalType: MetalType = MetalType.BLACK_STEEL,
-    val edgeMargin: Double = 10.0,
-    val partSpacing: Double = 5.0,
-    val kerfCorrection: Boolean = false,
-    val filmEvaporation: Boolean = false,
-    val pierceMode: PierceMode = PierceMode.NORMAL,
-    val sprintLineCut: Boolean = false,
-    val outerLeadInLength: Double = 3.0,
-    val holeLeadInLength: Double = 2.0,
-    val arcLeadIn: Boolean = false,
-    val transitionMode: TransitionMode = TransitionMode.LIFT_HEAD,
-    val posLevel: Double = 40.0,
-    val useMicrojoints: Boolean = true,
-    val microjointWidthMm: Double = 0.40,
-    val microjointPlacement: MicrojointPlacement = MicrojointPlacement.END_OF_CUT,
-    val prePierceAll: Boolean = true,
-    val sheetMeasure: Boolean = false,
-    val autoLoadSheet: Boolean = true,
-    val loadType: SheetLoadType = SheetLoadType.AUTO_FULL,
-    val autoRotateForEconomy: Boolean = true,
-    val nestInScrapWindows: Boolean = true,
-    val markingMode: MarkingMode = MarkingMode.ENGRAVING,
-    val nestAlignment: NestAlignment = NestAlignment.BOTTOM_LEFT,
-    val nestOrientation: NestOrientation = NestOrientation.AUTO,
-    val contourDirection: ContourCutDirection = ContourCutDirection.AUTO,
-    val cutSequenceMode: PartCutSequenceMode = PartCutSequenceMode.SNAKE_Y
-) {
-    fun getTrumpfTechTable(): String {
-        val prefix = if (metalType == MetalType.BLACK_STEEL) "ST" else "SS"
-        val gas = if (metalType == MetalType.BLACK_STEEL) "O2" else "N2"
-        val tCode = when {
-            thickness <= 1.0 -> "010"
-            thickness <= 1.3 -> "013"
-            thickness <= 1.5 -> "015"
-            thickness <= 2.0 -> "020"
-            thickness <= 2.5 -> "025"
-            thickness <= 3.0 -> "030"
-            thickness <= 4.0 -> "040"
-            thickness <= 5.0 -> "050"
-            thickness <= 6.0 -> "060"
-            thickness <= 8.0 -> "080"
-            thickness <= 10.0 -> "100"
-            thickness <= 12.0 -> "120"
-            thickness <= 15.0 -> "150"
-            thickness <= 16.0 -> "160"
-            else -> "200"
+// === БЛОК 2: ПРОВЕРКА КОЛЛИЗИЙ, ШТРИХОВКА И ПЕРЕВОД КОНТУРА В ГРАВИРОВКУ ===
+private fun hasCollisionOrUnder1Mm(parts: List<PlacedPart>, movingIndices: Set<Int>): Boolean {
+    val minClearance = 1.0
+    for (mIdx in movingIndices) {
+        val mp = parts.getOrNull(mIdx) ?: continue
+        if (mp.isGridCut) continue
+        val mb = getPartBoundsMm(mp)
+        for (oIdx in parts.indices) {
+            if (oIdx in movingIndices) continue
+            val op = parts[oIdx]
+            if (op.isGridCut) continue
+            val ob = getPartBoundsMm(op)
+            if (mb[2] + minClearance > ob[0] && ob[2] + minClearance > mb[0] &&
+                mb[3] + minClearance > ob[1] && ob[3] + minClearance > mb[1]
+            ) {
+                return true
+            }
         }
-        return "${prefix}${tCode}MD0-${gas}S0-30-2"
     }
-
-    fun getSheetHeaderThickness(): Double = when {
-        thickness <= 1.0 -> 1.0
-        thickness <= 1.3 -> 1.3
-        thickness <= 1.5 -> 1.5
-        thickness <= 2.0 -> 2.0
-        thickness <= 2.5 -> 2.5
-        thickness <= 3.0 -> 3.0
-        thickness <= 4.0 -> 4.0
-        thickness <= 5.0 -> 5.0
-        thickness <= 6.0 -> 6.0
-        thickness <= 8.0 -> 8.0
-        thickness <= 10.0 -> 10.0
-        thickness <= 12.0 -> 12.0
-        thickness <= 15.0 -> 15.0
-        thickness <= 16.0 -> 16.0
-        else -> 20.0
-    }
-
-    fun getKerfWidthMm(): Double = when {
-        thickness <= 1.5 -> 0.16
-        thickness <= 3.0 -> 0.20
-        thickness <= 6.0 -> 0.28
-        thickness <= 10.0 -> 0.35
-        else -> 0.45
-    }
+    return false
 }
 
-data class NestingStats(
-    val sheetAreaM2: Double,
-    val partsAreaM2: Double,
-    val utilizationPercent: Double,
-    val sheetWeightKg: Double,
-    val partsWeightKg: Double,
-    val totalPierces: Int,
-    val estimatedMinutes: Double,
-    val totalCutLengthM: Double = 0.0
-)
+private fun worldToLocalPt(placed: PlacedPart, wx: Double, wy: Double): Point2D {
+    val dx = wx - placed.x
+    val dy = wy - placed.y
+    val rad = Math.toRadians(-placed.rotationAngle)
+    val rx = dx * cos(rad) - dy * sin(rad)
+    val ry = dx * sin(rad) + dy * cos(rad)
+    val lx = if (placed.mirrorX) -rx else rx
+    val ly = if (placed.mirrorY) -ry else ry
+    return Point2D(lx, ly)
+}
+
+private fun distToContourMm(c: DxfContour, pt: Point2D): Double {
+    var best = Double.POSITIVE_INFINITY
+    c.entities.forEach { e ->
+        when (e) {
+            is DxfEntity.Line -> {
+                val dx = e.end.x - e.start.x; val dy = e.end.y - e.start.y
+                val l2 = dx * dx + dy * dy
+                val d = if (l2 < 1e-9) hypot(pt.x - e.start.x, pt.y - e.start.y)
+                else {
+                    val t = (((pt.x - e.start.x) * dx + (pt.y - e.start.y) * dy) / l2).coerceIn(0.0, 1.0)
+                    hypot(pt.x - (e.start.x + t * dx), pt.y - (e.start.y + t * dy))
+                }
+                if (d < best) best = d
+            }
+            is DxfEntity.Arc -> {
+                val d = abs(hypot(pt.x - e.center.x, pt.y - e.center.y) - e.radius)
+                if (d < best) best = d
+            }
+        }
+    }
+    return best
+}
+
+fun toggleContourEngravingAtPoint(placed: PlacedPart, wx: Double, wy: Double): PlacedPart {
+    if (placed.part.contours.isEmpty()) return placed
+    val loc = worldToLocalPt(placed, wx, wy)
+    var bestIdx = -1
+    var bestDist = Double.POSITIVE_INFINITY
+    placed.part.contours.forEachIndexed { idx, c ->
+        val d = distToContourMm(c, loc)
+        if (d < bestDist) { bestDist = d; bestIdx = idx }
+    }
+    if (bestIdx !in placed.part.contours.indices) return placed
+    val updated = placed.part.contours.mapIndexed { idx, c ->
+        if (idx == bestIdx) c.copy(isEngraving = !c.isEngraving) else c
+    }
+    return placed.copy(part = placed.part.copy(contours = updated))
+}
+
+fun toggleHatchAtPoint(placed: PlacedPart, wx: Double, wy: Double, stepMm: Double = 0.5): PlacedPart {
+    val loc = worldToLocalPt(placed, wx, wy)
+    val existingHatchIdx = placed.part.contours.indexOfFirst { c ->
+        c.isEngraving && c.entities.size >= 4 && distToContourMm(c, loc) < 8.0
+    }
+    if (existingHatchIdx != -1) {
+        val cleaned = placed.part.contours.filterIndexed { i, _ -> i != existingHatchIdx }
+        return placed.copy(part = placed.part.copy(contours = cleaned))
+    }
+    val target = placed.part.contours.filter { !it.isEngraving }
+        .minByOrNull { distToContourMm(it, loc) } ?: return placed
+    var minX = Double.POSITIVE_INFINITY; var minY = Double.POSITIVE_INFINITY
+    var maxX = Double.NEGATIVE_INFINITY; var maxY = Double.NEGATIVE_INFINITY
+    target.entities.forEach { e ->
+        minX = minOf(minX, e.start.x, e.end.x); minY = minOf(minY, e.start.y, e.end.y)
+        maxX = maxOf(maxX, e.start.x, e.end.x); maxY = maxOf(maxY, e.start.y, e.end.y)
+    }
+    if (!minX.isFinite() || maxX - minX < 0.5 || maxY - minY < 0.5) return placed
+    val lines = mutableListOf<DxfEntity.Line>()
+    var y = minY + stepMm
+    while (y < maxY - 0.1) {
+        lines.add(DxfEntity.Line(Point2D(minX + 0.2, y), Point2D(maxX - 0.2, y)))
+        y += stepMm
+    }
+    if (lines.isEmpty()) return placed
+    val hatchContour = DxfContour(entities = lines, isHole = false, isEngraving = true)
+    return placed.copy(part = placed.part.copy(contours = placed.part.contours + hatchContour))
+}
 // === END БЛОК 2 ===
 
 
