@@ -325,7 +325,7 @@ object TrumpfLstGenerator {
         return sb.toString()
     }
 
-    // === БЛОК 3: ПОДПРОГРАММА ДЕТАЛИ С МИКРОПЕРЕМЫЧКАМИ (В КОНЦЕ РЕЗА / В ПРОТИВОПОЛОЖНОМ УГЛУ) ===
+    // === БЛОК 3: ПОДПРОГРАММА ДЕТАЛИ (СТУПЕНЧАТАЯ ДУГОВАЯ ВРЕЗКА TRUTOPS И МИКРОПЕРЕМЫЧКИ) ===
     private fun writeSubprogram(
         sb: StringBuilder,
         subName: String,
@@ -396,7 +396,6 @@ object TrumpfLstGenerator {
                 }
                 return@forEachIndexed
             }
-
             val isHole = contour.isHole
             val isCcw = isContourCcw(contour)
             val workEntities = if (!config.kerfCorrection && !isGrid && halfKerf > 0.001) {
@@ -437,8 +436,9 @@ object TrumpfLstGenerator {
                 curX = piercePt.x; curY = piercePt.y
             }
 
-            val speedFlag = if (config.sprintLineCut) 110 else 100
-            val comment = if (config.sprintLineCut) ";SprintLine" else ";LTT2"
+            val useThickStepLeadIn = !isGrid && (config.arcLeadIn || config.thickness >= 5.0) && leadLen >= 1.5
+            val speedFlag = if (config.sprintLineCut || useThickStepLeadIn) 110 else 100
+            val comment = if (config.sprintLineCut || useThickStepLeadIn) ";SprintLine" else ";LTT2"
             sb.appendLine("${nextN()}TC_LASER_ON(9,\"$techTable\",${config.pierceMode.code},$speedFlag)$comment")
 
             if (config.kerfCorrection && !isGrid) {
@@ -454,11 +454,25 @@ object TrumpfLstGenerator {
 
             val dxLead = startPt.x - curX
             val dyLead = startPt.y - curY
-            if (abs(dxLead) > 0.001 || abs(dyLead) > 0.001) {
-                sb.appendLine("${nextN()}G01X${f3(dxLead)}Y${f3(dyLead)}")
+            val totalLead = hypot(dxLead, dyLead)
+            if (totalLead > 0.001) {
+                if (useThickStepLeadIn && totalLead >= 1.4) {
+                    val arcR = minOf(0.9, totalLead * 0.35)
+                    val ratio1 = ((totalLead - arcR - 0.35) / totalLead).coerceIn(0.4, 0.85)
+                    val ratio2 = ((totalLead - arcR) / totalLead).coerceIn(ratio1, 0.92)
+                    sb.appendLine("${nextN()}G01X${f3(dxLead * ratio1)}Y${f3(dyLead * ratio1)}")
+                    sb.appendLine("${nextN()}TC_LASER_ON(11,\"$techTable\",0,100);LTT2")
+                    sb.appendLine("${nextN()}G01X${f3(dxLead * (ratio2 - ratio1))}Y${f3(dyLead * (ratio2 - ratio1))}")
+                    val remX = dxLead * (1.0 - ratio2)
+                    val remY = dyLead * (1.0 - ratio2)
+                    val perpX = -remY * 0.5
+                    val perpY = remX * 0.5
+                    sb.appendLine("${nextN()}G03X${f3(remX)}Y${f3(remY)}I${f3(remX * 0.5 + perpX)}J${f3(remY * 0.5 + perpY)}")
+                } else {
+                    sb.appendLine("${nextN()}G01X${f3(dxLead)}Y${f3(dyLead)}")
+                }
                 curX = startPt.x; curY = startPt.y
             }
-
             val applyMj = config.useMicrojoints && !isGrid && !isHole && config.microjointWidthMm > 0.05
             val mjGap = config.microjointWidthMm.coerceIn(0.1, 5.0)
             val oppIdx = if (applyMj && config.microjointPlacement == MicrojointPlacement.END_AND_OPPOSITE && workEntities.size >= 2) {
@@ -517,6 +531,10 @@ object TrumpfLstGenerator {
         sb.appendLine("${nextN()}M02;PROGRAM_STOP")
         sb.appendLine("STOP_TEXT")
     }
+
+
+
+
 
     // === БЛОК 4: ГЕОМЕТРИЯ КОНТУРОВ (ПОИСК ПРОТИВОПОЛОЖНОГО УГЛА, KERF И ТОЧКА ВРЕЗКИ) ===
     private fun findOppositeEntityIndex(entities: List<DxfEntity>, startPt: Point2D): Int {
