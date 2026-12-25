@@ -384,7 +384,7 @@ object NesterEngine {
             }
         }
 
-        // === БЛОК 4: ЭТАП 2 (ДОБОР ОСТАТКА В КАРМАНЫ И ПОД ЛЮБЫМ УГЛОМ), УМНАЯ КОПИЯ И БЕЗОПАСНЫЙ МАГНИТ ===
+        // === БЛОК 4: ЭТАП 2 (ДОБОР ОСТАТКА В КАРМАНЫ), ДОБАВЛЕНИЕ ДЕТАЛЕЙ БЕЗ СБРОСА РУЧНОЙ РАСКЛАДКИ, УМНАЯ КОПИЯ И МАГНИТ ===
         var unplacedCount = 0
         if (leftoverParts.isNotEmpty()) {
             val extraAngles = if (config.autoRotateForEconomy) {
@@ -455,6 +455,128 @@ object NesterEngine {
         return NestResult(placed, placed.size, unplacedCount)
     }
 
+    // Укладка новых деталей на свободное место листа БЕЗ сброса уже размещённых/подвинутых вручную деталей
+    fun nestAdditionalParts(
+        existingPlaced: List<PlacedPart>,
+        newParts: List<DxfPart>,
+        config: SheetConfig
+    ): NestResult {
+        if (existingPlaced.isEmpty()) return nestWithStats(newParts, config)
+        if (newParts.isEmpty()) return NestResult(existingPlaced, existingPlaced.size, 0)
+
+        val margin = config.edgeMargin
+        val gap = maxOf(config.partSpacing, 0.5)
+        val minX = margin; val minY = margin
+        val maxX = config.sheetWidth - margin; val maxY = config.sheetHeight - margin
+
+        val alignRight = config.nestAlignment == NestAlignment.BOTTOM_RIGHT || config.nestAlignment == NestAlignment.TOP_RIGHT
+        val alignBottom = config.nestAlignment == NestAlignment.BOTTOM_LEFT || config.nestAlignment == NestAlignment.BOTTOM_RIGHT
+
+        val resultList = existingPlaced.toMutableList()
+        data class FixedObstacle(val rect: RectMm, val outerSegs: List<SegMm>)
+        val obstacles = mutableListOf<FixedObstacle>()
+
+        existingPlaced.filter { !it.isGridCut }.forEach { p ->
+            val b = getPartBoundsMm(p)
+            obstacles.add(FixedObstacle(RectMm(b[0], b[1], b[2], b[3]), extractWorldOuterSegs(p)))
+        }
+
+        val templateCache = HashMap<Pair<String, Double>, RotatedTemplate>()
+        fun getTemplate(part: DxfPart, rotDeg: Double): RotatedTemplate =
+            templateCache.getOrPut(part.name to rotDeg) { buildRotatedTemplate(part, rotDeg) }
+
+        fun isSpotValid(cx: Double, cy: Double, tmpl: RotatedTemplate): Boolean {
+            if (cx < minX - 0.01 || cx + tmpl.width > maxX + 0.01) return false
+            if (cy < minY - 0.01 || cy + tmpl.height > maxY + 0.01) return false
+            val candRect = RectMm(cx, cy, cx + tmpl.width, cy + tmpl.height)
+            val candSegs = tmpl.outerSegs.map { SegMm(it.x1 + cx, it.y1 + cy, it.x2 + cx, it.y2 + cy) }
+            for (obs in obstacles) {
+                if (candRect.intersects(obs.rect, gap - 0.01)) {
+                    for (s1 in candSegs) {
+                        for (s2 in obs.outerSegs) {
+                            if (segToSegDist(s1, s2) < gap - 0.02) return false
+                        }
+                    }
+                    val midX = cx + tmpl.width * 0.5; val midY = cy + tmpl.height * 0.5
+                    if (isPointInSegPoly(midX, midY, obs.outerSegs)) return false
+                    for (s1 in candSegs) {
+                        if (isPointInSegPoly(s1.x1, s1.y1, obs.outerSegs)) return false
+                    }
+                    val oMidX = (obs.rect.x1 + obs.rect.x2) * 0.5; val oMidY = (obs.rect.y1 + obs.rect.y2) * 0.5
+                    if (isPointInSegPoly(oMidX, oMidY, candSegs)) return false
+                    for (s2 in obs.outerSegs) {
+                        if (isPointInSegPoly(s2.x1, s2.y1, candSegs)) return false
+                    }
+                }
+            }
+            return true
+        }
+
+        val angles = if (config.autoRotateForEconomy) {
+            listOf(0.0, 90.0, 180.0, 270.0, 45.0, 135.0, 30.0, 60.0)
+        } else {
+            when (config.nestOrientation) {
+                NestOrientation.ALONG_X -> listOf(0.0, 180.0)
+                NestOrientation.ACROSS_Y -> listOf(90.0, 270.0)
+                NestOrientation.AUTO -> listOf(0.0, 90.0, 180.0, 270.0)
+            }
+        }
+
+        val anchorXs = LinkedHashSet<Double>().apply {
+            add(if (alignRight) maxX else minX)
+            var gx = minX
+            while (gx < maxX) { add(gx); gx += 25.0 }
+            obstacles.forEach { o ->
+                add(if (alignRight) o.rect.x1 - gap else o.rect.x2 + gap)
+                add(if (alignRight) o.rect.x2 else o.rect.x1)
+            }
+        }
+        val anchorYs = LinkedHashSet<Double>().apply {
+            add(if (alignBottom) maxY else minY)
+            var gy = minY
+            while (gy < maxY) { add(gy); gy += 25.0 }
+            obstacles.forEach { o ->
+                add(if (alignBottom) o.rect.y1 - gap else o.rect.y2 + gap)
+                add(if (alignBottom) o.rect.y2 else o.rect.y1)
+            }
+        }
+
+        var unplaced = 0
+        for (partGroup in newParts.sortedByDescending { it.width * it.height }) {
+            repeat(partGroup.quantity) {
+                var placedOk = false
+                val xsList = if (alignRight) anchorXs.sortedDescending() else anchorXs.sorted()
+                val ysList = if (alignBottom) anchorYs.sortedDescending() else anchorYs.sorted()
+                for (ang in angles) {
+                    val tmpl = getTemplate(partGroup, ang)
+                    val pw = tmpl.width; val ph = tmpl.height
+                    for (ay in ysList) {
+                        val cy = if (alignBottom) ay - ph else ay
+                        if (cy < minY - 0.01 || cy + ph > maxY + 0.01) continue
+                        for (ax in xsList) {
+                            val cx = if (alignRight) ax - pw else ax
+                            if (cx < minX - 0.01 || cx + pw > maxX + 0.01) continue
+                            if (isSpotValid(cx, cy, tmpl)) {
+                                val (ox, oy) = originForBounds(cx, cy, partGroup, ang)
+                                val newPlaced = PlacedPart(partGroup, ox, oy, ang)
+                                resultList.add(newPlaced)
+                                val segs = tmpl.outerSegs.map { SegMm(it.x1 + cx, it.y1 + cy, it.x2 + cx, it.y2 + cy) }
+                                obstacles.add(FixedObstacle(RectMm(cx, cy, cx + pw, cy + ph), segs))
+                                anchorXs.add(if (alignRight) cx - gap else cx + pw + gap)
+                                anchorYs.add(if (alignBottom) cy - gap else cy + ph + gap)
+                                placedOk = true
+                                break
+                            }
+                        }
+                        if (placedOk) break
+                    }
+                    if (placedOk) break
+                }
+                if (!placedOk) unplaced++
+            }
+        }
+        return NestResult(resultList, resultList.size, unplaced)
+    }
     fun findNearestFreeSpot(
         movingParts: List<PlacedPart>,
         allParts: List<PlacedPart>,
@@ -521,7 +643,6 @@ object NesterEngine {
         return bestShift
     }
 
-    // Точное пошаговое примагничивание по реальным контурам деталей с гарантированным зазором targetGapMm
     fun computeSafeSnapShift(
         movingParts: List<PlacedPart>,
         allParts: List<PlacedPart>,
