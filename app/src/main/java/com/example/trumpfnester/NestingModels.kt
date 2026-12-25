@@ -103,7 +103,67 @@ enum class MicrojointPlacement(val label: String) {
     END_AND_OPPOSITE("В конце и в противоположном углу")
 }
 
-// === БЛОК 2: КОНФИГУРАЦИЯ ЛИСТА И ТЕХНОЛОГИЧЕСКИЕ ТАБЛИЦЫ TRUMPF ===
+// === END БЛОК 1 ===
+
+// === БЛОК 2: ПАРАМЕТРЫ РАСКРОЯ, ТЕХНОЛОГИЧЕСКИЕ РЕЖИМЫ TRUMPF И ПЕРЕЧИСЛЕНИЯ ===
+enum class MetalType(val displayName: String, val densityKgM3: Double, val isoGroup: String) {
+    BLACK_STEEL("Чёрная сталь (St37 / 1.0038)", 7850.0, "ST"),
+    STAINLESS("Нержавейка (1.4301 / AISI 304)", 7900.0, "SS")
+}
+
+enum class NestAlignment(val label: String) {
+    BOTTOM_LEFT("От нуля станка (низ-лево)"),
+    BOTTOM_RIGHT("Снизу справа"),
+    TOP_LEFT("Сверху слева"),
+    TOP_RIGHT("Сверху справа")
+}
+
+enum class NestOrientation(val label: String) {
+    AUTO("Авто (оптимально)"),
+    ALONG_X("Вдоль листа (по X)"),
+    ACROSS_Y("Поперёк листа (по Y)")
+}
+
+enum class ContourCutDirection(val label: String) {
+    AUTO("Авто (стандарт TRUMPF)"),
+    CLOCKWISE("По часовой стрелке"),
+    COUNTER_CLOCKWISE("Против часовой стрелки")
+}
+
+enum class PartCutSequenceMode(val label: String) {
+    SNAKE_Y("Змейкой по оси Y (от нуля вверх)"),
+    SNAKE_X("Змейкой по оси X (от нуля вбок)"),
+    ROWS_FROM_ZERO_Y("Строго рядами от нуля по Y"),
+    ROWS_FROM_ZERO_X("Строго рядами от нуля по X")
+}
+
+enum class PierceMode(val code: Int, val label: String) {
+    NORMAL(10, "Обычная (10)"),
+    FAST_FLY(11, "Быстрая влёт (11)"),
+    SOFT_PULSE(12, "Мягкая / импульс (12)")
+}
+
+enum class TransitionMode(val code: Int, val label: String, val comment: String) {
+    LIFT_HEAD(3, "С подъёмом головки Z (3)", "LIFT_HEAD"),
+    FLY_LINE(4, "На лету FlyLine (4)", "FlyLine_ENDE"),
+    NO_LIFT(0, "Без подъёма (0)", "NO_LIFT")
+}
+
+enum class SheetLoadType(val code: Int, val label: String) {
+    AUTO_FULL(2, "Автоматически LoadMaster (2)"),
+    MANUAL_TABLE(0, "Ручная укладка на стол (0)"),
+    PALLET_CHANGE(1, "Смена паллеты (1)")
+}
+
+enum class MarkingMode(val label: String, val speedCode: Int, val comment: String) {
+    ENGRAVING("Гравировка лучом (SprintLine)", 400, "KENNZ_SprintLine"),
+    CENTER_PUNCH("Кернение точками (Korn)", 100, "KORN")
+}
+
+enum class MicrojointPlacement(val label: String) {
+    END_OF_CUT("В конце реза"),
+    END_AND_OPPOSITE("В конце + в противоположном углу")
+}
 data class SheetConfig(
     val sheetWidth: Double = 2500.0,
     val sheetHeight: Double = 1250.0,
@@ -131,61 +191,40 @@ data class SheetConfig(
     val nestInScrapWindows: Boolean = true,
     val markingMode: MarkingMode = MarkingMode.ENGRAVING,
     val nestAlignment: NestAlignment = NestAlignment.BOTTOM_LEFT,
-    val nestOrientation: NestOrientation = NestOrientation.AUTO
+    val nestOrientation: NestOrientation = NestOrientation.AUTO,
+    val contourDirection: ContourCutDirection = ContourCutDirection.AUTO,
+    val cutSequenceMode: PartCutSequenceMode = PartCutSequenceMode.SNAKE_Y
 ) {
-    fun getEffectiveTechThickness(): Double {
-        if (thickness <= 0.85) return 1.0
-        if (metalType == MetalType.STAINLESS && thickness in 1.15..1.25) return 1.3
-        return thickness
-    }
-
-    fun getSheetHeaderThickness(): Double {
-        if (thickness <= 0.85) return 0.8
-        if (metalType == MetalType.STAINLESS && thickness in 1.15..1.25) return 1.2
-        return thickness
-    }
-
     fun getTrumpfTechTable(): String {
-        val eff = getEffectiveTechThickness()
-        val tenths = kotlin.math.round(eff * 10.0).toInt().toString().padStart(2, '0')
-        return when (metalType) {
-            MetalType.BLACK_STEEL -> "ST0${tenths}MD0-O2S0-30-2"
-            MetalType.STAINLESS -> "SS0${tenths}MD0-N2S0-30-2"
+        val prefix = if (metalType == MetalType.BLACK_STEEL) "ST" else "SS"
+        val gas = if (metalType == MetalType.BLACK_STEEL) "O2" else "N2"
+        val tCode = when {
+            thickness <= 1.0 -> "010"
+            thickness <= 1.3 -> "013"
+            thickness <= 1.5 -> "015"
+            thickness <= 2.0 -> "020"
+            thickness <= 2.5 -> "025"
+            thickness <= 3.0 -> "030"
+            thickness <= 4.0 -> "040"
+            thickness <= 5.0 -> "050"
+            thickness <= 6.0 -> "060"
+            thickness <= 8.0 -> "080"
+            thickness <= 10.0 -> "100"
+            thickness <= 12.0 -> "120"
+            thickness <= 15.0 -> "150"
+            thickness <= 16.0 -> "160"
+            else -> "200"
         }
+        return "${prefix}${tCode}MD0-${gas}S0-30-2"
     }
 
-    fun getKerfWidthMm(): Double {
-        val t = thickness
-        return when (metalType) {
-            MetalType.BLACK_STEEL -> when {
-                t <= 0.85 -> 0.16
-                t <= 1.05 -> 0.18
-                t <= 1.55 -> 0.20
-                t <= 2.05 -> 0.22
-                t <= 3.05 -> 0.25
-                t <= 4.05 -> 0.28
-                t <= 5.05 -> 0.30
-                t <= 6.05 -> 0.32
-                t <= 8.05 -> 0.36
-                t <= 10.05 -> 0.40
-                t <= 12.75 -> 0.45
-                t <= 16.05 -> 0.50
-                else -> 0.55
-            }
-            MetalType.STAINLESS -> when {
-                t <= 0.85 -> 0.16
-                t <= 1.05 -> 0.18
-                t <= 1.35 -> 0.20
-                t <= 1.55 -> 0.22
-                t <= 2.05 -> 0.24
-                t <= 3.05 -> 0.28
-                t <= 4.05 -> 0.32
-                t <= 5.05 -> 0.35
-                t <= 6.05 -> 0.38
-                t <= 8.05 -> 0.42
-                t <= 10.05 -> 0.46
-                else -> 0.50
-            }
-        }
+    fun getKerfWidthMm(): Double = when {
+        thickness <= 1.5 -> 0.16
+        thickness <= 3.0 -> 0.20
+        thickness <= 6.0 -> 0.28
+        thickness <= 10.0 -> 0.35
+        else -> 0.45
     }
 }
+// === END БЛОК 2 ===
+
