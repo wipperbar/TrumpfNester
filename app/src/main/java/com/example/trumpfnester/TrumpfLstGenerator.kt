@@ -5,6 +5,7 @@ import java.util.Date
 import java.util.Locale
 import kotlin.math.*
 
+// === БЛОК 1: ГЕНЕРАЦИЯ ЗАГОЛОВКА .LST, ПАРАМЕТРОВ ЛИСТА И ТАБЛИЦЫ ДЕТАЛЕЙ ===
 object TrumpfLstGenerator {
 
     fun generateLst(
@@ -136,6 +137,7 @@ object TrumpfLstGenerator {
         sb.appendLine("C")
         sb.appendLine("ENDE_LTT_CALLS")
         sb.appendLine("C")
+        // === БЛОК 2: ПОЗИЦИИ ДЕТАЛЕЙ, ТАБЛИЦА МИКРОПЕРЕМЫЧЕК И ГЛАВНАЯ ПРОГРАММА HP ===
         val hasGrid = gridPlaced.isNotEmpty()
         sb.appendLine("BEGIN_PARTS_IN_PROGRAM")
         sb.appendLine("C")
@@ -218,6 +220,8 @@ object TrumpfLstGenerator {
         sb.appendLine("C")
         sb.appendLine("ENDE_PARTS_IN_PROGRAM_POS")
         sb.appendLine("C")
+
+        val mjW = f2(config.microjointWidthMm.coerceIn(0.1, 5.0))
         sb.appendLine("BEGIN_MICROJOINT")
         sb.appendLine("C")
         sb.appendLine("ZA,MM,12")
@@ -235,7 +239,7 @@ object TrumpfLstGenerator {
         sb.appendLine("MM,AT,1, 500,1,1,,'TRUMPF-Kennung'                        ,,'',Z")
         sb.appendLine("C")
         sb.appendLine("ZA,DA,1")
-        sb.appendLine("DA,'MIJO-1',${if (config.useMicrojoints) 1 else 0},0,0.40,0.40,0.40,-1.00,-1.00,-1.00,-1.00,11,1")
+        sb.appendLine("DA,'MIJO-1',${if (config.useMicrojoints) 1 else 0},0,$mjW,$mjW,$mjW,-1.00,-1.00,-1.00,-1.00,11,1")
         sb.appendLine("C")
         sb.appendLine("ENDE_MICROJOINT")
         sb.appendLine("C")
@@ -320,6 +324,8 @@ object TrumpfLstGenerator {
         sb.appendLine("ED")
         return sb.toString()
     }
+
+    // === БЛОК 3: ПОДПРОГРАММА ДЕТАЛИ С МИКРОПЕРЕМЫЧКАМИ (В КОНЦЕ РЕЗА / В ПРОТИВОПОЛОЖНОМ УГЛУ) ===
     private fun writeSubprogram(
         sb: StringBuilder,
         subName: String,
@@ -453,7 +459,45 @@ object TrumpfLstGenerator {
                 curX = startPt.x; curY = startPt.y
             }
 
-            workEntities.forEach { entity ->
+            val applyMj = config.useMicrojoints && !isGrid && !isHole && config.microjointWidthMm > 0.05
+            val mjGap = config.microjointWidthMm.coerceIn(0.1, 5.0)
+            val oppIdx = if (applyMj && config.microjointPlacement == MicrojointPlacement.END_AND_OPPOSITE && workEntities.size >= 2) {
+                findOppositeEntityIndex(workEntities, startPt)
+            } else -1
+
+            workEntities.forEachIndexed { eIdx, entity ->
+                val isLastEnt = (eIdx == workEntities.lastIndex)
+                if (applyMj && eIdx == oppIdx && entity is DxfEntity.Line) {
+                    val segLen = hypot(entity.end.x - entity.start.x, entity.end.y - entity.start.y)
+                    if (segLen > mjGap * 2.5) {
+                        val ux = (entity.end.x - entity.start.x) / segLen
+                        val uy = (entity.end.y - entity.start.y) / segLen
+                        val halfCut = (segLen - mjGap) / 2.0
+                        val pBefore = Point2D(entity.start.x + ux * halfCut, entity.start.y + uy * halfCut)
+                        val pAfter = Point2D(entity.end.x - ux * halfCut, entity.end.y - uy * halfCut)
+                        val (nx1, ny1) = emitEntityMove(sb, DxfEntity.Line(entity.start, pBefore), curX, curY, ::nextN, ::f3)
+                        curX = nx1; curY = ny1
+                        sb.appendLine("${nextN()}TC_LASER_OFF(3);MICROJOINT_OPPOSITE_${f3(mjGap)}MM")
+                        sb.appendLine("${nextN()}G00X${f3(pAfter.x - curX)}Y${f3(pAfter.y - curY)}")
+                        curX = pAfter.x; curY = pAfter.y
+                        sb.appendLine("${nextN()}TC_LASER_ON(9,\"$techTable\",11,$speedFlag);RESUME_AFTER_MJ")
+                        val (nx2, ny2) = emitEntityMove(sb, DxfEntity.Line(pAfter, entity.end), curX, curY, ::nextN, ::f3)
+                        curX = nx2; curY = ny2
+                        return@forEachIndexed
+                    }
+                }
+                if (applyMj && isLastEnt && entity is DxfEntity.Line) {
+                    val segLen = hypot(entity.end.x - entity.start.x, entity.end.y - entity.start.y)
+                    if (segLen > mjGap * 1.8) {
+                        val ux = (entity.end.x - entity.start.x) / segLen
+                        val uy = (entity.end.y - entity.start.y) / segLen
+                        val pStop = Point2D(entity.end.x - ux * mjGap, entity.end.y - uy * mjGap)
+                        val (nx, ny) = emitEntityMove(sb, DxfEntity.Line(entity.start, pStop), curX, curY, ::nextN, ::f3)
+                        curX = nx; curY = ny
+                        sb.appendLine("${nextN()};MICROJOINT_END_${f3(mjGap)}MM")
+                        return@forEachIndexed
+                    }
+                }
                 val (nx, ny) = emitEntityMove(sb, entity, curX, curY, ::nextN, ::f3)
                 curX = nx; curY = ny
             }
@@ -472,6 +516,24 @@ object TrumpfLstGenerator {
         sb.appendLine("${nextN()}M17;END_SUBPROGRAM")
         sb.appendLine("${nextN()}M02;PROGRAM_STOP")
         sb.appendLine("STOP_TEXT")
+    }
+
+    // === БЛОК 4: ГЕОМЕТРИЯ КОНТУРОВ (ПОИСК ПРОТИВОПОЛОЖНОГО УГЛА, KERF И ТОЧКА ВРЕЗКИ) ===
+    private fun findOppositeEntityIndex(entities: List<DxfEntity>, startPt: Point2D): Int {
+        var bestIdx = -1
+        var maxDist = 0.0
+        entities.forEachIndexed { idx, ent ->
+            if (ent is DxfEntity.Line && idx < entities.lastIndex) {
+                val midX = (ent.start.x + ent.end.x) * 0.5
+                val midY = (ent.start.y + ent.end.y) * 0.5
+                val d = hypot(midX - startPt.x, midY - startPt.y)
+                if (d > maxDist) {
+                    maxDist = d
+                    bestIdx = idx
+                }
+            }
+        }
+        return bestIdx
     }
 
     private fun emitEntityMove(
@@ -501,6 +563,7 @@ object TrumpfLstGenerator {
             }
         }
     }
+
     private fun isContourCcw(contour: DxfContour): Boolean {
         var area2 = 0.0
         contour.entities.forEach { ent ->
@@ -562,7 +625,6 @@ object TrumpfLstGenerator {
         if (leadLen <= 0.0 || entities.isEmpty()) return startPt
         val first = entities.first()
         if (first is DxfEntity.Arc && first.isFullCircle) {
-            // Для отверстия врезка внутри (radius - leadLen), для наружного контура шайбы — снаружи (radius + leadLen)
             val pierceR = if (isHole) {
                 (first.radius - leadLen).coerceAtLeast(0.5)
             } else {
@@ -579,6 +641,7 @@ object TrumpfLstGenerator {
         return Point2D(startPt.x + outX * leadLen * sign, startPt.y + outY * leadLen * sign)
     }
 
+    // === БЛОК 5: ОБМЕН БЛОКАМИ КОДА С РЕДАКТОРОМ .LST ===
     fun applySavedFileName(lstText: String, rawFileName: String): String {
         val cleanName = rawFileName.substringBeforeLast(".")
             .replace(Regex("[^A-Za-z0-9_]"), "_")
@@ -717,3 +780,6 @@ object TrumpfLstGenerator {
         return out.toString()
     }
 }
+
+
+
