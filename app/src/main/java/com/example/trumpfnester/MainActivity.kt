@@ -1211,7 +1211,6 @@ fun NesterScreen(
             }
         )
     }
-
     if (showAboutDialog) {
         AlertDialog(
             onDismissRequest = { showAboutDialog = false },
