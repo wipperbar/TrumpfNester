@@ -972,7 +972,10 @@ fun NestCanvasBox(
         }
     }
     // === БЛОК 10: КОМПОНОВКА ХОЛСТА И ПАНЕЛИ ИКОНОК + МЕНЮ СВОЙСТВ ДЕТАЛИ ===
-    if (isFullScreenMode) {
+    val isLandscape = androidx.compose.ui.platform.LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+    val placeBarOnLeft = isFullScreenMode || isLandscape
+
+    if (placeBarOnLeft) {
         Row(modifier = modifier.fillMaxSize(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
             toolsBar()
             sheetViewport(Modifier.weight(1f).fillMaxHeight())
@@ -1053,7 +1056,7 @@ fun NestCanvasBox(
     }
 }
 
-// === БЛОК 11: ПАНЕЛЬ ИКОНОК ИНСТРУМЕНТОВ (ПОД ЛИСТОМ / СЛЕВА В ПОЛНОМ ЭКРАНЕ) ===
+// === БЛОК 11: ПАНЕЛЬ ИКОНОК С ПРОКРУТКОЙ (ГОРИЗОНТАЛЬНО В ПОРТРЕТЕ / ВЕРТИКАЛЬНО В АЛЬБОМЕ) ===
 @Composable
 private fun NestToolsStrip(
     isFullScreenMode: Boolean,
@@ -1083,7 +1086,8 @@ private fun NestToolsStrip(
     var expandedToolId by remember { mutableStateOf<String?>(null) }
     val activeGreen = Color(0xFF10B981)
     val idleBg = Color(0xFF1E293B)
-
+    val isLandscape = androidx.compose.ui.platform.LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
+    val verticalSidebar = isFullScreenMode || isLandscape
     @Composable
     fun ToolIconChip(
         id: String,
@@ -1105,7 +1109,7 @@ private fun NestToolsStrip(
             border = androidx.compose.foundation.BorderStroke(1.dp, if (isActive) activeGreen else Color(0xFF334155))
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 7.dp, vertical = 5.dp),
+                modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
@@ -1218,13 +1222,14 @@ private fun NestToolsStrip(
         }
     }
 
-    if (isFullScreenMode) {
+    if (verticalSidebar) {
         Column(
             modifier = Modifier
                 .fillMaxHeight()
                 .background(Color(0xFF111827))
-                .padding(horizontal = 4.dp, vertical = 6.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
+                .verticalScroll(rememberScrollState())
+                .padding(horizontal = 4.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp),
             horizontalAlignment = Alignment.Start
         ) {
             AllToolIcons()
@@ -1234,16 +1239,12 @@ private fun NestToolsStrip(
             modifier = Modifier
                 .fillMaxWidth()
                 .background(Color(0xFF111827))
-                .padding(horizontal = 4.dp, vertical = 5.dp),
-            horizontalArrangement = Arrangement.spacedBy(4.dp, Alignment.CenterHorizontally),
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 4.dp, vertical = 4.dp),
+            horizontalArrangement = Arrangement.spacedBy(3.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             AllToolIcons()
         }
     }
 }
-
-
-
-
-
