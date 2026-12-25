@@ -118,7 +118,7 @@ class MainActivity : ComponentActivity() {
         return null
     }
 }
-// === БЛОК 2: СОСТОЯНИЕ ЭКРАНА И ВСЕ 20 ТЕХНОЛОГИЧЕСКИХ ПАРАМЕТРОВ TRUMPF ===
+// === БЛОК 2: СОСТОЯНИЕ ЭКРАНА И ВСЕ ТЕХНОЛОГИЧЕСКИЕ ПАРАМЕТРЫ TRUMPF ===
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun NesterScreen(
@@ -150,6 +150,7 @@ fun NesterScreen(
     var libraryQtyInputs by remember { mutableStateOf<Map<Int, String>>(emptyMap()) }
     var librarySpacingInputs by remember { mutableStateOf<Map<Int, String>>(emptyMap()) }
     var activeNestParts by remember { mutableStateOf<List<DxfPart>>(emptyList()) }
+    var pendingAddParts by remember { mutableStateOf<List<DxfPart>>(emptyList()) }
 
     var sheetW by remember { mutableStateOf("2500") }
     var sheetH by remember { mutableStateOf("1250") }
@@ -173,6 +174,8 @@ fun NesterScreen(
     var selectedTransitionMode by remember { mutableStateOf(TransitionMode.LIFT_HEAD) }
     var posLevelInput by remember { mutableStateOf("40.0") }
     var useMicrojoints by remember { mutableStateOf(true) }
+    var microjointWidthInput by remember { mutableStateOf("0.40") }
+    var selectedMicrojointPlacement by remember { mutableStateOf(MicrojointPlacement.END_OF_CUT) }
     var prePierceAll by remember { mutableStateOf(true) }
     var autoLoadSheet by remember { mutableStateOf(true) }
     var sheetMeasure by remember { mutableStateOf(false) }
@@ -195,6 +198,7 @@ fun NesterScreen(
     var movePartsMode by remember { mutableStateOf(false) }
     var showLeadIns by remember { mutableStateOf(false) }
     var showCutPath by remember { mutableStateOf(false) }
+    var showMicrojointsOverlay by remember { mutableStateOf(false) }
 
     var zoomScale by remember { mutableFloatStateOf(1f) }
     var panOffset by remember { mutableStateOf(Offset.Zero) }
@@ -206,7 +210,8 @@ fun NesterScreen(
     var showDeleteChoiceDialog by remember { mutableStateOf(false) }
     var deleteTargetPartIndex by remember { mutableIntStateOf(-1) }
     var generatedPartForDxf by remember { mutableStateOf<DxfPart?>(null) }
-    // === БЛОК 3: КОНФИГУРАЦИЯ СТАНКА, ФОНОВАЯ РАСКЛАДКА И СТАТИСТИКА ===
+
+    // === БЛОК 3: КОНФИГУРАЦИЯ СТАНКА, ПОЛНАЯ И ДОПОЛНИТЕЛЬНАЯ РАСКЛАДКА БЕЗ СБРОСА РУЧНОЙ ===
     val sW = (sheetW.toDoubleOrNull() ?: 2500.0).toFloat()
     val sH = (sheetH.toDoubleOrNull() ?: 1250.0).toFloat()
 
@@ -214,8 +219,8 @@ fun NesterScreen(
         sheetW, sheetH, selectedThickness, partSpacing, edgeMargin,
         selectedMetal, selectedAlignment, selectedOrientation, autoRotateForEconomy, nestInScrapWindows,
         outerLeadIn, holeLeadIn, arcLeadIn, kerfCorrection, filmEvaporation, sprintLineCut,
-        selectedPierceMode, selectedTransitionMode, posLevelInput, useMicrojoints, prePierceAll,
-        autoLoadSheet, sheetMeasure, selectedLoadType, selectedMarkingMode
+        selectedPierceMode, selectedTransitionMode, posLevelInput, useMicrojoints, microjointWidthInput,
+        selectedMicrojointPlacement, prePierceAll, autoLoadSheet, sheetMeasure, selectedLoadType, selectedMarkingMode
     ) {
         SheetConfig(
             sheetWidth = sheetW.toDoubleOrNull() ?: 2500.0,
@@ -234,6 +239,8 @@ fun NesterScreen(
             transitionMode = selectedTransitionMode,
             posLevel = posLevelInput.toDoubleOrNull() ?: 40.0,
             useMicrojoints = useMicrojoints,
+            microjointWidthMm = microjointWidthInput.replace(',', '.').toDoubleOrNull()?.coerceIn(0.1, 5.0) ?: 0.40,
+            microjointPlacement = selectedMicrojointPlacement,
             prePierceAll = prePierceAll,
             sheetMeasure = sheetMeasure,
             autoLoadSheet = autoLoadSheet,
@@ -262,6 +269,25 @@ fun NesterScreen(
         selectedIndices = emptySet()
         zoomScale = 1f
         panOffset = Offset.Zero
+        isNesting = false
+    }
+
+    // Добавление новой детали на свободное место БЕЗ сброса ручной расстановки
+    LaunchedEffect(pendingAddParts) {
+        if (pendingAddParts.isEmpty()) return@LaunchedEffect
+        isNesting = true
+        val toAdd = pendingAddParts
+        pendingAddParts = emptyList()
+        val snapshot = placedParts
+        val res = withContext(Dispatchers.Default) {
+            NesterEngine.nestAdditionalParts(snapshot, toAdd, currentCfg)
+        }
+        if (res.placedParts != snapshot) {
+            undoStack = (undoStack + listOf(snapshot)).takeLast(30)
+            redoStack = emptyList()
+            placedParts = res.placedParts
+        }
+        unplacedPartsCount = res.unplacedCount
         isNesting = false
     }
 
@@ -302,6 +328,8 @@ fun NesterScreen(
             selectedIndices = emptySet()
         }
     }
+
+
     // === БЛОК 4: ФАЙЛОВЫЕ ДИАЛОГИ ИМПОРТА И ПРИЁМ ФАЙЛОВ ИЗ СИСТЕМЫ ===
     fun importExternalFileUri(uri: Uri, autoPlaceIfEmpty: Boolean = false) {
         var realName = "part_${libraryParts.size + 1}.dxf"
@@ -527,6 +555,7 @@ fun NesterScreen(
         }
         applyPlacedPartsWithHistory(mut)
     }
+
     // === БЛОК 6: ВЫДВИЖНАЯ ПРАВАЯ ШТОРКА НАСТРОЕК (🔧) ===
     val availableThicknesses = if (selectedMetal == MetalType.BLACK_STEEL) STEEL_THICKNESSES else STAINLESS_THICKNESSES
 
@@ -639,7 +668,6 @@ fun NesterScreen(
                                 FilterChip(selected = autoRotateForEconomy, onClick = { autoRotateForEconomy = !autoRotateForEconomy }, label = { Text("Авто (экономия)", style = MaterialTheme.typography.labelSmall) }, modifier = Modifier.weight(1f))
                                 FilterChip(selected = nestInScrapWindows, onClick = { nestInScrapWindows = !nestInScrapWindows }, label = { Text("В карманы и окна", style = MaterialTheme.typography.labelSmall) }, modifier = Modifier.weight(1f))
                             }
-
                             HorizontalDivider(color = Color(0xFF1E293B))
                             Text("3. Лазер, пробивка и врезка", style = MaterialTheme.typography.labelLarge, color = Color(0xFF10B981), fontWeight = FontWeight.Bold)
                             var pierceExp by remember { mutableStateOf(false) }
@@ -667,7 +695,23 @@ fun NesterScreen(
                             }
 
                             HorizontalDivider(color = Color(0xFF1E293B))
-                            Text("4. Переходы, загрузка и маркировка", style = MaterialTheme.typography.labelLarge, color = Color(0xFF10B981), fontWeight = FontWeight.Bold)
+                            Text("4. Перемычки, переходы и станок", style = MaterialTheme.typography.labelLarge, color = Color(0xFF10B981), fontWeight = FontWeight.Bold)
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
+                                FilterChip(selected = useMicrojoints, onClick = { useMicrojoints = !useMicrojoints }, label = { Text("Микроперемычки", style = MaterialTheme.typography.labelSmall) }, modifier = Modifier.weight(1f))
+                                OutlinedTextField(value = microjointWidthInput, onValueChange = { microjointWidthInput = it }, label = { Text("Перемычка мм") }, modifier = Modifier.weight(1f), singleLine = true)
+                            }
+                            var mjPlaceExp by remember { mutableStateOf(false) }
+                            Box {
+                                OutlinedButton(onClick = { mjPlaceExp = true }, modifier = Modifier.fillMaxWidth()) {
+                                    Text("Место перемычки: ${selectedMicrojointPlacement.label}", maxLines = 1, style = MaterialTheme.typography.labelSmall)
+                                }
+                                DropdownMenu(expanded = mjPlaceExp, onDismissRequest = { mjPlaceExp = false }) {
+                                    MicrojointPlacement.entries.forEach { mp ->
+                                        DropdownMenuItem(text = { Text(mp.label) }, onClick = { selectedMicrojointPlacement = mp; mjPlaceExp = false })
+                                    }
+                                }
+                            }
+
                             var transExp by remember { mutableStateOf(false) }
                             Box {
                                 OutlinedButton(onClick = { transExp = true }, modifier = Modifier.fillMaxWidth()) {
@@ -681,23 +725,20 @@ fun NesterScreen(
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                 OutlinedTextField(value = posLevelInput, onValueChange = { posLevelInput = it }, label = { Text("Высота Z мм") }, modifier = Modifier.weight(1f), singleLine = true)
-                                FilterChip(selected = useMicrojoints, onClick = { useMicrojoints = !useMicrojoints }, label = { Text("Микроперемычки", style = MaterialTheme.typography.labelSmall) }, modifier = Modifier.weight(1f))
-                            }
-                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 FilterChip(selected = prePierceAll, onClick = { prePierceAll = !prePierceAll }, label = { Text("Предпробивка", style = MaterialTheme.typography.labelSmall) }, modifier = Modifier.weight(1f))
-                                FilterChip(selected = sheetMeasure, onClick = { sheetMeasure = !sheetMeasure }, label = { Text("Обмер листа", style = MaterialTheme.typography.labelSmall) }, modifier = Modifier.weight(1f))
                             }
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                FilterChip(selected = sheetMeasure, onClick = { sheetMeasure = !sheetMeasure }, label = { Text("Обмер листа", style = MaterialTheme.typography.labelSmall) }, modifier = Modifier.weight(1f))
                                 FilterChip(selected = autoLoadSheet, onClick = { autoLoadSheet = !autoLoadSheet }, label = { Text("Автозагрузка", style = MaterialTheme.typography.labelSmall) }, modifier = Modifier.weight(1f))
-                                var loadExp by remember { mutableStateOf(false) }
-                                Box(modifier = Modifier.weight(1f)) {
-                                    OutlinedButton(onClick = { loadExp = true }, modifier = Modifier.fillMaxWidth()) {
-                                        Text(selectedLoadType.label, maxLines = 1, style = MaterialTheme.typography.labelSmall)
-                                    }
-                                    DropdownMenu(expanded = loadExp, onDismissRequest = { loadExp = false }) {
-                                        SheetLoadType.entries.forEach { lt ->
-                                            DropdownMenuItem(text = { Text(lt.label) }, onClick = { selectedLoadType = lt; loadExp = false })
-                                        }
+                            }
+                            var loadExp by remember { mutableStateOf(false) }
+                            Box {
+                                OutlinedButton(onClick = { loadExp = true }, modifier = Modifier.fillMaxWidth()) {
+                                    Text("Тип загрузки: ${selectedLoadType.label}", maxLines = 1)
+                                }
+                                DropdownMenu(expanded = loadExp, onDismissRequest = { loadExp = false }) {
+                                    SheetLoadType.entries.forEach { lt ->
+                                        DropdownMenuItem(text = { Text(lt.label) }, onClick = { selectedLoadType = lt; loadExp = false })
                                     }
                                 }
                             }
