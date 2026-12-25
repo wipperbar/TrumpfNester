@@ -116,7 +116,8 @@ enum class PartCutSequenceMode(val label: String) {
     ROWS_FROM_ZERO_X("Строго рядами от нуля по X")
 }
 // === END БЛОК 1 ===
-// === БЛОК 2: КОНФИГУРАЦИЯ ЛИСТА TRUMPF И СТАТИСТИКА РАСКРОЯ ===
+
+// === БЛОК 2: КОНФИГУРАЦИЯ ЛИСТА TRUMPF ===
 data class SheetConfig(
     val sheetWidth: Double = 2500.0,
     val sheetHeight: Double = 1250.0,
@@ -197,15 +198,4 @@ data class SheetConfig(
         else -> 0.45
     }
 }
-
-data class NestingStats(
-    val sheetAreaM2: Double,
-    val partsAreaM2: Double,
-    val utilizationPercent: Double,
-    val sheetWeightKg: Double,
-    val partsWeightKg: Double,
-    val totalPierces: Int,
-    val estimatedMinutes: Double,
-    val totalCutLengthM: Double = 0.0
-)
 // === END БЛОК 2 ===
