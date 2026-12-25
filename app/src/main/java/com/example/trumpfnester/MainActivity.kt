@@ -354,8 +354,8 @@ fun NesterScreen(
         applyPlacedPartsWithHistory(updated)
     }
 
-    fun movePartCutOrder(delta: Int) {
-        val idx = selectedIndices.firstOrNull { it in placedParts.indices } ?: return
+    fun movePartCutOrder(idx: Int, delta: Int) {
+        if (idx !in placedParts.indices) return
         val target = idx + delta
         if (target !in placedParts.indices) return
         val mut = placedParts.toMutableList()
@@ -381,7 +381,6 @@ fun NesterScreen(
             Toast.makeText(context, "Дальше примагнитить нельзя (граница листа или деталь)", Toast.LENGTH_SHORT).show()
         }
     }
-
 
 
     // === БЛОК 5: ЗАГРУЗКА И ЭКСПОРТ ФАЙЛОВ (.DXF, .DWG, .CDR, .SVG, .LST) ===
