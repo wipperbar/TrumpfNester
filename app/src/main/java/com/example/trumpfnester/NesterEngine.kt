@@ -755,7 +755,7 @@ object NesterEngine {
             } else break
         }
 
-        // === БЛОК 6: ГОРИЗОНТАЛЬНЫЕ РЕЗЫ РЕШЁТКИ И ЗАВЕРШЕНИЕ ===
+          // === БЛОК 6: ГОРИЗОНТАЛЬНЫЕ РЕЗЫ РЕШЁТКИ И СОРТИРОВКА ОЧЕРЕДИ РЕЗКИ (ЗМЕЙКА / РЯДАМИ ОТ НУЛЯ) ===
         val fullWidth = config.sheetWidth
         var yPos = stepMm
         while (yPos < config.sheetHeight - 15.0) {
@@ -782,12 +782,68 @@ object NesterEngine {
             } else break
         }
 
-        return realParts + gridCuts
+        return sortPartsForCutting(realParts, config) + gridCuts
+    }
+
+    fun sortPartsForCutting(parts: List<PlacedPart>, config: SheetConfig): List<PlacedPart> {
+        val real = parts.filter { !it.isGridCut }
+        val grids = parts.filter { it.isGridCut }
+        if (real.size <= 1) return real + grids
+
+        data class ItemPos(val part: PlacedPart, val cx: Double, val cyFromZero: Double, val w: Double, val h: Double)
+        val items = real.map { p ->
+            val b = getPartBoundsMm(p)
+            val cx = (b[0] + b[2]) * 0.5
+            val cyZero = config.sheetHeight - ((b[1] + b[3]) * 0.5)
+            ItemPos(p, cx, cyZero, (b[2] - b[0]).coerceAtLeast(5.0), (b[3] - b[1]).coerceAtLeast(5.0))
+        }
+
+        val sortedReal = when (config.cutSequenceMode) {
+            PartCutSequenceMode.SNAKE_Y, PartCutSequenceMode.ROWS_FROM_ZERO_Y -> {
+                val colTol = (items.map { it.w }.sorted()[items.size / 2] * 0.65).coerceAtLeast(15.0)
+                val byX = items.sortedBy { it.cx }
+                val cols = mutableListOf<MutableList<ItemPos>>()
+                for (it in byX) {
+                    val lastCol = cols.lastOrNull()
+                    if (lastCol == null || abs(it.cx - lastCol.map { c -> c.cx }.average()) > colTol) {
+                        cols.add(mutableListOf(it))
+                    } else {
+                        lastCol.add(it)
+                    }
+                }
+                cols.flatMapIndexed { colIdx, col ->
+                    val asc = col.sortedBy { it.cyFromZero }
+                    if (config.cutSequenceMode == PartCutSequenceMode.SNAKE_Y && colIdx % 2 == 1) {
+                        asc.asReversed()
+                    } else {
+                        asc
+                    }
+                }.map { it.part }
+            }
+            PartCutSequenceMode.SNAKE_X, PartCutSequenceMode.ROWS_FROM_ZERO_X -> {
+                val rowTol = (items.map { it.h }.sorted()[items.size / 2] * 0.65).coerceAtLeast(15.0)
+                val byY = items.sortedBy { it.cyFromZero }
+                val rows = mutableListOf<MutableList<ItemPos>>()
+                for (it in byY) {
+                    val lastRow = rows.lastOrNull()
+                    if (lastRow == null || abs(it.cyFromZero - lastRow.map { r -> r.cyFromZero }.average()) > rowTol) {
+                        rows.add(mutableListOf(it))
+                    } else {
+                        lastRow.add(it)
+                    }
+                }
+                rows.flatMapIndexed { rowIdx, row ->
+                    val asc = row.sortedBy { it.cx }
+                    if (config.cutSequenceMode == PartCutSequenceMode.SNAKE_X && rowIdx % 2 == 1) {
+                        asc.asReversed()
+                    } else {
+                        asc
+                    }
+                }.map { it.part }
+            }
+        }
+        return sortedReal + grids
     }
 }
-
-
-
-
-
+// === END БЛОК 6 ===
 
