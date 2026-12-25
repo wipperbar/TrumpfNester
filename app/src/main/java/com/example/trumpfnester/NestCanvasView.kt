@@ -28,7 +28,9 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.input.pointer.positionChanged
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import java.util.Locale
 import kotlin.math.*
 
 // === БЛОК 1: ТОЧНЫЙ РАСЧЁТ ГАБАРИТОВ ДЕТАЛИ С УЧЁТОМ ПОВОРОТА И ЗЕРКАЛА ===
@@ -91,7 +93,117 @@ fun getPartBoundsMm(placed: PlacedPart): DoubleArray {
 }
 // === END БЛОК 1 ===
 
-// === БЛОК 2: ПРОВЕРКА КОЛЛИЗИЙ, ШТРИХОВКА И ПЕРЕВОД КОНТУРА В ГРАВИРОВКУ ===
+
+// === БЛОК 2: ПАНЕЛЬ УПРАВЛЕНИЯ ВЫДЕЛЕННОЙ ДЕТАЛЬЮ (КООРДИНАТЫ, ПОВОРОТ, ЗЕРКАЛО, ОЧЕРЕДЬ) ===
+@Composable
+fun SelectedPartControls(
+    placedParts: List<PlacedPart>,
+    selectedIndices: Set<Int>,
+    onPlacedPartsChange: (List<PlacedPart>) -> Unit,
+    onSelectedIndicesChange: (Set<Int>) -> Unit,
+    onToggleMirror: (Int, Boolean) -> Unit,
+    onDuplicateSelected: () -> Unit,
+    onMoveCutOrder: (Int, Int) -> Unit,
+    onOpenSnapDialog: () -> Unit,
+    onRequestDeletePart: (Int) -> Unit
+) {
+    val validSel = selectedIndices.filter { it in placedParts.indices && !placedParts[it].isGridCut }
+    if (validSel.isEmpty()) return
+
+    val firstIdx = validSel.first()
+    val firstPart = placedParts[firstIdx]
+    var angleInput by remember(firstIdx, firstPart.rotationAngle) {
+        mutableStateOf(String.format(Locale.US, "%.0f", firstPart.rotationAngle))
+    }
+
+    Card(
+        modifier = Modifier.fillMaxWidth(),
+        border = BorderStroke(1.dp, Color(0xFF38BDF8)),
+        colors = CardDefaults.cardColors(containerColor = Color(0xFF162032))
+    ) {
+        Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Text(
+                    text = if (validSel.size == 1) "#${firstIdx + 1} ${firstPart.part.name} • X:${String.format(Locale.US, "%.0f", firstPart.x)} Y:${String.format(Locale.US, "%.0f", firstPart.y)}"
+                    else "Выбрано деталей: ${validSel.size}",
+                    style = MaterialTheme.typography.labelMedium,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFF38BDF8),
+                    maxLines = 1,
+                    modifier = Modifier.weight(1f)
+                )
+                TextButton(onClick = { onSelectedIndicesChange(emptySet()) }, contentPadding = PaddingValues(horizontal = 6.dp), modifier = Modifier.height(26.dp)) {
+                    Text("Снять ✕", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(
+                    value = angleInput,
+                    onValueChange = { txt ->
+                        angleInput = txt
+                        txt.replace(',', '.').toDoubleOrNull()?.let { deg ->
+                            val norm = ((deg % 360.0) + 360.0) % 360.0
+                            val mut = placedParts.toMutableList()
+                            validSel.forEach { i -> mut[i] = mut[i].copy(rotationAngle = norm) }
+                            onPlacedPartsChange(mut)
+                        }
+                    },
+                    label = { Text("Угол°") },
+                    singleLine = true,
+                    modifier = Modifier.width(74.dp)
+                )
+                FilledTonalButton(
+                    onClick = {
+                        val mut = placedParts.toMutableList()
+                        validSel.forEach { i -> mut[i] = mut[i].copy(rotationAngle = (mut[i].rotationAngle + 45.0) % 360.0) }
+                        onPlacedPartsChange(mut)
+                    },
+                    contentPadding = PaddingValues(horizontal = 8.dp)
+                ) { Text("+45°", style = MaterialTheme.typography.labelSmall) }
+                FilledTonalButton(
+                    onClick = {
+                        val mut = placedParts.toMutableList()
+                        validSel.forEach { i -> mut[i] = mut[i].copy(rotationAngle = (mut[i].rotationAngle + 90.0) % 360.0) }
+                        onPlacedPartsChange(mut)
+                    },
+                    contentPadding = PaddingValues(horizontal = 8.dp)
+                ) { Text("+90°", style = MaterialTheme.typography.labelSmall) }
+                FilledTonalButton(onClick = { onToggleMirror(firstIdx, true) }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                    Text("Зерк.X", style = MaterialTheme.typography.labelSmall)
+                }
+                FilledTonalButton(onClick = { onToggleMirror(firstIdx, false) }, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                    Text("Зерк.Y", style = MaterialTheme.typography.labelSmall)
+                }
+            }
+
+            Row(horizontalArrangement = Arrangement.spacedBy(4.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (validSel.size == 1) {
+                    FilledTonalButton(onClick = { onMoveCutOrder(firstIdx, -1) }, enabled = firstIdx > 0, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                        Text("▲ Раньше", style = MaterialTheme.typography.labelSmall)
+                    }
+                    FilledTonalButton(onClick = { onMoveCutOrder(firstIdx, 1) }, enabled = firstIdx < placedParts.lastIndex, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                        Text("▼ Позже", style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+                FilledTonalButton(onClick = onDuplicateSelected, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                    Text("Копия", style = MaterialTheme.typography.labelSmall)
+                }
+                FilledTonalButton(onClick = onOpenSnapDialog, contentPadding = PaddingValues(horizontal = 8.dp)) {
+                    Text("Магнит", style = MaterialTheme.typography.labelSmall)
+                }
+                Button(
+                    onClick = { onRequestDeletePart(firstIdx) },
+                    colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
+                    contentPadding = PaddingValues(horizontal = 8.dp)
+                ) { Text("Удалить", style = MaterialTheme.typography.labelSmall) }
+            }
+        }
+    }
+}
+// === END БЛОК 2 ===
+
+// === БЛОК 3: ПРОВЕРКА КОЛЛИЗИЙ И ЗАЗОРА 1 ММ МЕЖДУ ДЕТАЛЯМИ ===
 private fun hasCollisionOrUnder1Mm(parts: List<PlacedPart>, movingIndices: Set<Int>): Boolean {
     val minClearance = 1.0
     for (mIdx in movingIndices) {
@@ -112,7 +224,9 @@ private fun hasCollisionOrUnder1Mm(parts: List<PlacedPart>, movingIndices: Set<I
     }
     return false
 }
+// === END БЛОК 3 ===
 
+// === БЛОК 4: ШТРИХОВКА КОНТУРА И ПЕРЕВОД В ГРАВИРОВКУ ПО КАСАНИЮ ===
 private fun worldToLocalPt(placed: PlacedPart, wx: Double, wy: Double): Point2D {
     val dx = wx - placed.x
     val dy = wy - placed.y
@@ -191,196 +305,9 @@ fun toggleHatchAtPoint(placed: PlacedPart, wx: Double, wy: Double, stepMm: Doubl
     val hatchContour = DxfContour(entities = lines, isHole = false, isEngraving = true)
     return placed.copy(part = placed.part.copy(contours = placed.part.contours + hatchContour))
 }
-// === END БЛОК 2 ===
+// === END БЛОК 4 ===
 
 
-// === БЛОК 3: ПАНЕЛЬ УПРАВЛЕНИЯ ВЫДЕЛЕННОЙ ДЕТАЛЬЮ, ПОРЯДКОМ РЕЗКИ ИЛИ РЯДОМ ===
-@Composable
-fun SelectedPartControls(
-    placedParts: List<PlacedPart>,
-    selectedIndices: Set<Int>,
-    onPlacedPartsChange: (List<PlacedPart>) -> Unit,
-    onSelectedIndicesChange: (Set<Int>) -> Unit,
-    onToggleMirror: (Int, Boolean) -> Unit,
-    onDuplicateSelected: () -> Unit,
-    onMoveCutOrder: (Int, Int) -> Unit,
-    onOpenSnapDialog: () -> Unit,
-    onRequestDeletePart: (Int) -> Unit
-) {
-    val validSel = selectedIndices.filter { it in placedParts.indices }
-    if (validSel.isEmpty()) return
-
-    if (validSel.size == 1) {
-        val selIdx = validSel.first()
-        val sel = placedParts[selIdx]
-        var customAngleText by remember(selIdx, sel.rotationAngle) {
-            mutableStateOf(String.format(Locale.US, "%.0f", sel.rotationAngle))
-        }
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF334155)),
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF1E293B))
-        ) {
-            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = String.format(
-                            Locale.US,
-                            "#%d %s (X:%.1f, Y:%.1f | %.0f°)",
-                            selIdx + 1, sel.part.name, sel.x, sel.y, sel.rotationAngle
-                        ),
-                        color = Color(0xFFF8FAFC),
-                        style = MaterialTheme.typography.labelMedium,
-                        modifier = Modifier.weight(1f)
-                    )
-                    TextButton(
-                        onClick = { onSelectedIndicesChange(emptySet()) },
-                        contentPadding = PaddingValues(horizontal = 6.dp)
-                    ) { Text("Снять выбор", color = Color(0xFF38BDF8), style = MaterialTheme.typography.labelSmall) }
-                }
-
-                // Ряд 1: Ручной порядок резки детали в программе станка
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Text(
-                        text = "Очередь резки: #${selIdx + 1} из ${placedParts.size}",
-                        color = Color(0xFF94A3B8),
-                        style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier.weight(1f)
-                    )
-                    FilledTonalButton(
-                        onClick = { onMoveCutOrder(selIdx, -1) },
-                        enabled = selIdx > 0,
-                        contentPadding = PaddingValues(horizontal = 8.dp)
-                    ) { Text("▲ Раньше", style = MaterialTheme.typography.labelSmall) }
-                    FilledTonalButton(
-                        onClick = { onMoveCutOrder(selIdx, 1) },
-                        enabled = selIdx < placedParts.lastIndex,
-                        contentPadding = PaddingValues(horizontal = 8.dp)
-                    ) { Text("▼ Позже", style = MaterialTheme.typography.labelSmall) }
-                }
-
-                // Ряд 2: Угол поворота и умное копирование на ближайшее пустое место
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        value = customAngleText,
-                        onValueChange = { txt ->
-                            customAngleText = txt
-                            val parsed = txt.replace(',', '.').trim().toDoubleOrNull()
-                            if (parsed != null) {
-                                val deg = parsed % 360.0
-                                onPlacedPartsChange(placedParts.toMutableList().apply { this[selIdx] = sel.copy(rotationAngle = deg) })
-                            }
-                        },
-                        label = { Text("Угол (°)") },
-                        singleLine = true,
-                        modifier = Modifier.weight(1f)
-                    )
-                    FilledTonalButton(
-                        onClick = {
-                            val nextDeg = (sel.rotationAngle + 45.0) % 360.0
-                            onPlacedPartsChange(placedParts.toMutableList().apply { this[selIdx] = sel.copy(rotationAngle = nextDeg) })
-                        },
-                        contentPadding = PaddingValues(horizontal = 8.dp)
-                    ) { Text("+45°") }
-                    FilledTonalButton(
-                        onClick = {
-                            val nextDeg = (sel.rotationAngle + 90.0) % 360.0
-                            onPlacedPartsChange(placedParts.toMutableList().apply { this[selIdx] = sel.copy(rotationAngle = nextDeg) })
-                        },
-                        contentPadding = PaddingValues(horizontal = 8.dp)
-                    ) { Text("+90°") }
-                    FilledTonalButton(
-                        onClick = onDuplicateSelected,
-                        contentPadding = PaddingValues(horizontal = 8.dp)
-                    ) { Text("Копия", maxLines = 1) }
-                }
-
-                // Ряд 3: Зеркало X/Y, Магнит и Удаление
-                Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    FilterChip(
-                        selected = sel.mirrorX,
-                        onClick = { onToggleMirror(selIdx, true) },
-                        label = { Text("Зерк. X", maxLines = 1, style = MaterialTheme.typography.labelSmall) },
-                        modifier = Modifier.weight(1f)
-                    )
-                    FilterChip(
-                        selected = sel.mirrorY,
-                        onClick = { onToggleMirror(selIdx, false) },
-                        label = { Text("Зерк. Y", maxLines = 1, style = MaterialTheme.typography.labelSmall) },
-                        modifier = Modifier.weight(1f)
-                    )
-                    FilledTonalButton(
-                        onClick = onOpenSnapDialog,
-                        contentPadding = PaddingValues(horizontal = 6.dp)
-                    ) { Text("Магнит", maxLines = 1, style = MaterialTheme.typography.labelSmall) }
-                    Button(
-                        onClick = { onRequestDeletePart(selIdx) },
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error),
-                        contentPadding = PaddingValues(horizontal = 8.dp)
-                    ) { Text("Удалить", maxLines = 1, style = MaterialTheme.typography.labelSmall) }
-                }
-            }
-        }
-    } else {
-        Card(
-            modifier = Modifier.fillMaxWidth(),
-            border = androidx.compose.foundation.BorderStroke(1.dp, Color(0xFF334155)),
-            colors = CardDefaults.cardColors(containerColor = Color(0xFF1E293B))
-        ) {
-            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Выделено: ${validSel.size} шт.", color = Color(0xFFF8FAFC), style = MaterialTheme.typography.labelMedium)
-                    TextButton(onClick = { onSelectedIndicesChange(emptySet()) }) { Text("Снять", color = Color(0xFF38BDF8)) }
-                }
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FilledTonalButton(
-                        onClick = onDuplicateSelected,
-                        modifier = Modifier.weight(1f)
-                    ) { Text("Дублировать ряд", maxLines = 1) }
-                    FilledTonalButton(
-                        onClick = onOpenSnapDialog,
-                        modifier = Modifier.weight(1f)
-                    ) { Text("Магнит (мм)", maxLines = 1) }
-                    Button(
-                        onClick = {
-                            val toRemove = validSel.toSet()
-                            onPlacedPartsChange(placedParts.filterIndexed { i, _ -> i !in toRemove })
-                            onSelectedIndicesChange(emptySet())
-                        },
-                        colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
-                    ) { Text("Удалить", maxLines = 1) }
-                }
-            }
-        }
-    }
-}
-
-
-// === БЛОК 4: ВСПОМОГАТЕЛЬНАЯ ПРОВЕРКА НАЕЗДА ДЕТАЛЕЙ ПРИ ПЕРЕТАСКИВАНИИ ===
-private fun hasCollisionOrUnder1Mm(list: List<PlacedPart>, movingSet: Set<Int>): Boolean {
-    for (i in movingSet) {
-        if (i !in list.indices || list[i].isGridCut) continue
-        val b1 = getPartBoundsMm(list[i])
-        for (j in list.indices) {
-            if (j in movingSet || list[j].isGridCut) continue
-            val b2 = getPartBoundsMm(list[j])
-            if (b1[0] < b2[2] + 1.0 && b1[2] > b2[0] - 1.0 &&
-                b1[1] < b2[3] + 1.0 && b1[3] > b2[1] - 1.0
-            ) {
-                return true
-            }
-        }
-    }
-    return false
-}
 // === БЛОК 5: ХОЛСТ ЛИСТА РАСКРОЯ И ЛОКАЛЬНОЕ СОСТОЯНИЕ ЖЕСТОВ ===
 @Composable
 fun NestCanvasBox(
