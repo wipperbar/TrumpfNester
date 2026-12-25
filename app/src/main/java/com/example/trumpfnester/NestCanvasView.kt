@@ -762,7 +762,64 @@ fun NestCanvasBox(
                 }
         ) {
 
-            // === БЛОК 8: ОТРИСОВКА ЛИСТА, СЕТКИ СТОЛА СТАНКА И КОНТУРОВ ДЕТАЛЕЙ ===
+              // === БЛОК 8: БЫСТРАЯ ОТРИСОВКА ЛИСТА, СЕТКИ И 300+ ДЕТАЛЕЙ ЧЕРЕЗ КЭШ PATH ===
+            val cachedSheetPaths = remember(placedParts) {
+                val outerP = androidx.compose.ui.graphics.Path()
+                val holeP = androidx.compose.ui.graphics.Path()
+                val engraveP = androidx.compose.ui.graphics.Path()
+                val gridP = androidx.compose.ui.graphics.Path()
+
+                placedParts.forEachIndexed { index, placed ->
+                    if (index in selectedIndices) return@forEachIndexed
+                    val rad = Math.toRadians(placed.rotationAngle)
+                    val cosA = cos(rad); val sinA = sin(rad)
+                    val mx = if (placed.mirrorX) -1.0 else 1.0
+                    val my = if (placed.mirrorY) -1.0 else 1.0
+
+                    fun trMm(lx: Double, ly: Double): Offset {
+                        val sx = lx * mx; val sy = ly * my
+                        return Offset(
+                            (placed.x + (sx * cosA - sy * sinA)).toFloat(),
+                            (placed.y + (sx * sinA + sy * cosA)).toFloat()
+                        )
+                    }
+
+                    placed.part.contours.forEach { contour ->
+                        val targetPath = when {
+                            placed.isGridCut -> gridP
+                            contour.isEngraving -> engraveP
+                            contour.isHole -> holeP
+                            else -> outerP
+                        }
+                        contour.entities.forEach { entity ->
+                            when (entity) {
+                                is DxfEntity.Line -> {
+                                    val p1 = trMm(entity.start.x, entity.start.y)
+                                    val p2 = trMm(entity.end.x, entity.end.y)
+                                    targetPath.moveTo(p1.x, p1.y)
+                                    targetPath.lineTo(p2.x, p2.y)
+                                }
+                                is DxfEntity.Arc -> {
+                                    val steps = if (entity.isFullCircle) 24 else 16
+                                    val sweep = if (entity.isFullCircle) 360.0 else ((entity.endAngleDeg - entity.startAngleDeg + 360.0) % 360.0)
+                                    val p0 = trMm(
+                                        entity.center.x + entity.radius * cos(Math.toRadians(entity.startAngleDeg)),
+                                        entity.center.y + entity.radius * sin(Math.toRadians(entity.startAngleDeg))
+                                    )
+                                    targetPath.moveTo(p0.x, p0.y)
+                                    for (st in 1..steps) {
+                                        val a = Math.toRadians(entity.startAngleDeg + sweep * st / steps)
+                                        val pt = trMm(entity.center.x + entity.radius * cos(a), entity.center.y + entity.radius * sin(a))
+                                        targetPath.lineTo(pt.x, pt.y)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                listOf(outerP, holeP, engraveP, gridP)
+            }
+
             Canvas(
                 modifier = Modifier
                     .fillMaxSize()
@@ -811,6 +868,17 @@ fun NestCanvasBox(
                 drawCircle(Color(0xFF10B981), radius = 7f / zoomScale, center = zeroPt)
                 drawCircle(Color.White, radius = 3f / zoomScale, center = zeroPt)
 
+                val baseSwMm = (1.7f / zoomScale) / scale.coerceAtLeast(0.01f)
+                val gridDashMm = PathEffect.dashPathEffect(floatArrayOf((14f / zoomScale) / scale, (8f / zoomScale) / scale))
+                androidx.compose.ui.graphics.drawscope.withTransform({
+                    scale(scale, scale, Offset.Zero)
+                }) {
+                    drawPath(cachedSheetPaths[0], Color(0xFF10B981), style = Stroke(width = baseSwMm))
+                    drawPath(cachedSheetPaths[1], Color(0xFF38BDF8), style = Stroke(width = baseSwMm))
+                    drawPath(cachedSheetPaths[2], Color(0xFFFACC15), style = Stroke(width = baseSwMm))
+                    drawPath(cachedSheetPaths[3], Color(0xFFEF4444), style = Stroke(width = baseSwMm, pathEffect = gridDashMm))
+                }
+
                 placedParts.forEachIndexed { index, placed ->
                     val isSelected = index in selectedIndices
                     val rad = Math.toRadians(placed.rotationAngle)
@@ -825,29 +893,16 @@ fun NestCanvasBox(
                         return Offset((wx * scale).toFloat(), (wy * scale).toFloat())
                     }
 
-                    placed.part.contours.forEach { contour ->
-                        val strokeColor = when {
-                            placed.isGridCut -> Color(0xFFEF4444)
-                            isSelected && isDraggingOverlapping -> Color(0xFFEF4444)
-                            isSelected -> Color(0xFFFB923C)
-                            contour.isEngraving -> Color(0xFFFACC15)
-                            contour.isHole -> Color(0xFF38BDF8)
-                            else -> Color(0xFF10B981)
-                        }
-                        val sw = (if (isSelected) 2.6f else 1.7f) / zoomScale
-                        val dash = if (placed.isGridCut) PathEffect.dashPathEffect(floatArrayOf(14f / zoomScale, 8f / zoomScale)) else null
-
-                        contour.entities.forEach { entity ->
-                            when (entity) {
-                                is DxfEntity.Line -> drawLine(strokeColor, transform(entity.start.x, entity.start.y), transform(entity.end.x, entity.end.y), sw, pathEffect = dash)
-                                is DxfEntity.Arc -> {
-                                    val cPx = transform(entity.center.x, entity.center.y)
-                                    val rPx = (entity.radius * scale).toFloat()
-                                    if (entity.isFullCircle) {
-                                        drawCircle(strokeColor, rPx, cPx, style = Stroke(width = sw, pathEffect = dash))
-                                    } else {
-                                        val steps = 28
-                                        val sweep = ((entity.endAngleDeg - entity.startAngleDeg + 360.0) % 360.0)
+                    if (isSelected) {
+                        val strokeColor = if (isDraggingOverlapping) Color(0xFFEF4444) else Color(0xFFFB923C)
+                        val sw = 2.6f / zoomScale
+                        placed.part.contours.forEach { contour ->
+                            contour.entities.forEach { entity ->
+                                when (entity) {
+                                    is DxfEntity.Line -> drawLine(strokeColor, transform(entity.start.x, entity.start.y), transform(entity.end.x, entity.end.y), sw)
+                                    is DxfEntity.Arc -> {
+                                        val steps = if (entity.isFullCircle) 24 else 16
+                                        val sweep = if (entity.isFullCircle) 360.0 else ((entity.endAngleDeg - entity.startAngleDeg + 360.0) % 360.0)
                                         var prevPt = transform(
                                             entity.center.x + entity.radius * cos(Math.toRadians(entity.startAngleDeg)),
                                             entity.center.y + entity.radius * sin(Math.toRadians(entity.startAngleDeg))
@@ -855,13 +910,18 @@ fun NestCanvasBox(
                                         for (st in 1..steps) {
                                             val a = Math.toRadians(entity.startAngleDeg + sweep * st / steps)
                                             val nextPt = transform(entity.center.x + entity.radius * cos(a), entity.center.y + entity.radius * sin(a))
-                                            drawLine(strokeColor, prevPt, nextPt, sw, pathEffect = dash)
+                                            drawLine(strokeColor, prevPt, nextPt, sw)
                                             prevPt = nextPt
                                         }
                                     }
                                 }
                             }
                         }
+                    }
+
+                    placed.part.contours.forEach { contour ->
+                        // === END БЛОК 8 ===
+
 
                         // === БЛОК 9: ОТРИСОВКА ВРЕЗОК, МИКРОПЕРЕМЫЧЕК, ТРАЕКТОРИИ РЕЗКИ И МАГНИТА ===
                         if (showLeadIns && !placed.isGridCut && !contour.isEngraving && contour.entities.isNotEmpty()) {
