@@ -75,7 +75,7 @@ object NesterEngine {
         return true
     }
 
-       // === БЛОК 2: ШАБЛОНЫ КОНТУРОВ ПОД ЛЮБЫМ УГЛОМ С ОПТИМИЗАЦИЕЙ КОЛЛИЗИЙ ===
+    // === БЛОК 2: ШАБЛОНЫ КОНТУРОВ ПОД ЛЮБЫМ УГЛОМ С ТОЧНЫМ СОВПАДЕНИЕМ КООРДИНАТ ХОЛСТА ===
     private data class RotatedTemplate(
         val width: Double,
         val height: Double,
@@ -108,11 +108,8 @@ object NesterEngine {
         val rad = Math.toRadians(rotDeg)
         val cosA = cos(rad)
         val sinA = sin(rad)
-        fun rotPt(lx: Double, ly: Double): Pair<Double, Double> {
-            // Приводим декартову Y детали к экранной системе координат холста
-            val screenLy = part.height - ly
-            return (lx * cosA - screenLy * sinA) to (lx * sinA + screenLy * cosA)
-        }
+        fun rotPt(lx: Double, ly: Double): Pair<Double, Double> =
+            (lx * cosA - ly * sinA) to (lx * sinA + ly * cosA)
 
         fun contourToSegs(c: DxfContour): List<SegMm> {
             val out = mutableListOf<SegMm>()
@@ -160,32 +157,24 @@ object NesterEngine {
             }
         }
 
-        val corners = listOf(0.0 to 0.0, part.width to 0.0, 0.0 to part.height, part.width to part.height)
-            .map { rotPt(it.first, it.second) }
-        val minX = corners.minOf { it.first }
-        val minY = corners.minOf { it.second }
-        val maxX = corners.maxOf { it.first }
-        val maxY = corners.maxOf { it.second }
+        val probe = PlacedPart(part, 0.0, 0.0, rotDeg)
+        val b = getPartBoundsMm(probe)
+        val minX = b[0]
+        val minY = b[1]
+        val w = (b[2] - b[0]).coerceAtLeast(0.5)
+        val h = (b[3] - b[1]).coerceAtLeast(0.5)
 
         val normOuter = simplifySegList(rawOuter.map { SegMm(it.x1 - minX, it.y1 - minY, it.x2 - minX, it.y2 - minY) }, 36)
-        val normHoles = rawHoles.map { h -> h.map { SegMm(it.x1 - minX, it.y1 - minY, it.x2 - minX, it.y2 - minY) } }
+        val normHoles = rawHoles.map { hl -> hl.map { SegMm(it.x1 - minX, it.y1 - minY, it.x2 - minX, it.y2 - minY) } }
         val normCircles = rawCircles.map { CircleMm(it.cx - minX, it.cy - minY, it.r) }
 
-        return RotatedTemplate(maxX - minX, maxY - minY, normOuter, normHoles, normCircles)
+        return RotatedTemplate(w, h, normOuter, normHoles, normCircles)
     }
 
     private fun originForBounds(boxX: Double, boxY: Double, part: DxfPart, rotDeg: Double): Pair<Double, Double> {
-        val rad = Math.toRadians(rotDeg)
-        val cosA = cos(rad)
-        val sinA = sin(rad)
-        val corners = listOf(0.0 to 0.0, part.width to 0.0, 0.0 to part.height, part.width to part.height)
-            .map { (lx, ly) ->
-                val sly = part.height - ly
-                (lx * cosA - sly * sinA) to (lx * sinA + sly * cosA)
-            }
-        val minX = corners.minOf { it.first }
-        val minY = corners.minOf { it.second }
-        return (boxX - minX) to (boxY - minY)
+        val probe = PlacedPart(part, 0.0, 0.0, rotDeg)
+        val b = getPartBoundsMm(probe)
+        return (boxX - b[0]) to (boxY - b[1])
     }
 
     private fun extractWorldOuterSegs(placed: PlacedPart): List<SegMm> {
@@ -193,7 +182,7 @@ object NesterEngine {
         val cosA = cos(rad); val sinA = sin(rad)
         val mx = if (placed.mirrorX) -1.0 else 1.0; val my = if (placed.mirrorY) -1.0 else 1.0
         fun tr(lx: Double, ly: Double): Pair<Double, Double> {
-            val sx = lx * mx; val sy = (placed.part.height - ly) * my
+            val sx = lx * mx; val sy = ly * my
             return (placed.x + sx * cosA - sy * sinA) to (placed.y + sx * sinA + sy * cosA)
         }
         val segs = mutableListOf<SegMm>()
@@ -223,6 +212,8 @@ object NesterEngine {
         }
         return simplifySegList(segs, 36)
     }
+
+
 
     // === БЛОК 3: ДВУХЭТАПНАЯ ПРОМЫШЛЕННАЯ РАСКЛАДКА (СЕТКА + ДОБОР + УКЛАДКА В КАРМАНЫ БЕЗ НАЕЗДА НА СТЕНКИ) ===
     fun nest(parts: List<DxfPart>, config: SheetConfig): List<PlacedPart> {
