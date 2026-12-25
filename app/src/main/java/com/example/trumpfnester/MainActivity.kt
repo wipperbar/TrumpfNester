@@ -1239,7 +1239,6 @@ fun NesterScreen(
                         )
 
                         if (isFullLandscape) {
-                            // В горизонтальной ориентации: компактная верхняя полоса-слайдер над листом раскладки
                             androidx.compose.animation.AnimatedVisibility(
                                 visible = showFullScreenPartDrawer,
                                 modifier = Modifier.align(Alignment.TopCenter).fillMaxWidth()
@@ -1255,7 +1254,7 @@ fun NesterScreen(
                                     Row(
                                         modifier = Modifier
                                             .fillMaxWidth()
-                                            .androidx.compose.foundation.horizontalScroll(rememberScrollState())
+                                            .horizontalScroll(rememberScrollState())
                                             .padding(horizontal = 8.dp, vertical = 5.dp),
                                         horizontalArrangement = Arrangement.spacedBy(5.dp),
                                         verticalAlignment = Alignment.CenterVertically
@@ -1300,6 +1299,7 @@ fun NesterScreen(
                                                 contentPadding = PaddingValues(horizontal = 8.dp),
                                                 modifier = Modifier.height(28.dp)
                                             ) { Text("Зерк. Y", style = MaterialTheme.typography.labelSmall) }
+
                                             FilledTonalButton(
                                                 onClick = { movePartCutOrder(firstSelIdx, -1) },
                                                 enabled = firstSelIdx > 0,
@@ -1340,7 +1340,6 @@ fun NesterScreen(
                                 }
                             }
                         } else {
-                            // В вертикальной ориентации: панель свойств выезжает СНИЗУ поверх свободной области, не уменьшая лист
                             androidx.compose.animation.AnimatedVisibility(
                                 visible = showFullScreenPartDrawer,
                                 modifier = Modifier.align(Alignment.BottomCenter).fillMaxWidth()
@@ -1378,7 +1377,6 @@ fun NesterScreen(
         }
     }
     // === END БЛОК 10 ===
-
 
 
     // === БЛОК 11: ДИАЛОГИ МАГНИТА, УДАЛЕНИЯ, О ПРОГРАММЕ И ЛИЦЕНЗИЯ ===
