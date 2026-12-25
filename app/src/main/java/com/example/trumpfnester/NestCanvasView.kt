@@ -22,6 +22,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.TransformOrigin
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.withTransform
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
 import androidx.compose.ui.input.pointer.pointerInput
@@ -92,164 +93,115 @@ private fun isPointInPolygon(px: Double, py: Double, poly: List<Point2D>): Boole
     return inside
 }
 
-// === БЛОК 2: ОБВОДКА КОНТУРОВ ПЕРЕД ШТРИХОВКОЙ И ТОЧНАЯ ШТРИХОВКА СТРОГО ВНУТРИ ===
-private fun minDistPointToPolyEdges(px: Double, py: Double, polys: List<List<Point2D>>): Double {
-    var minD = Double.MAX_VALUE
-    for (poly in polys) {
-        for (i in poly.indices) {
-            val a = poly[i]
-            val b = poly[(i + 1) % poly.size]
-            val dx = b.x - a.x
-            val dy = b.y - a.y
-            val l2 = dx * dx + dy * dy
-            val d = if (l2 < 1e-9) {
-                hypot(px - a.x, py - a.y)
-            } else {
-                val t = (((px - a.x) * dx + (py - a.y) * dy) / l2).coerceIn(0.0, 1.0)
-                hypot(px - (a.x + t * dx), py - (a.y + t * dy))
-            }
-            if (d < minD) minD = d
-        }
-    }
-    return minD
+// === END БЛОК 1 ===
+
+// === БЛОК 2: КОНФИГУРАЦИЯ ЛИСТА TRUMPF, НАПРАВЛЕНИЕ РЕЗКИ И СТАТИСТИКА ===
+enum class ContourCutDirection(val label: String) {
+    AUTO("Авто (стандарт TRUMPF)"),
+    CLOCKWISE("По часовой стрелке"),
+    COUNTER_CLOCKWISE("Против часовой стрелки")
 }
 
-fun buildHatchForTargetContour(
-    part: DxfPart,
-    targetContour: DxfContour,
-    stepMm: Double = 0.5
-): DxfContour? {
-    val targetPoly = contourToPolygon(targetContour)
-    if (targetPoly.size < 3) return null
-
-    val cutContours = part.contours.filter { !it.isEngraving }
-    val allPolys = cutContours.map { contourToPolygon(it) }.filter { it.size >= 3 }
-    val holePolys = cutContours.filter { it.isHole && it != targetContour }.map { contourToPolygon(it) }.filter { it.size >= 3 }
-
-    val minX = targetPoly.minOf { it.x }
-    val maxX = targetPoly.maxOf { it.x }
-    val minY = targetPoly.minOf { it.y }
-    val maxY = targetPoly.maxOf { it.y }
-    if (maxX - minX < 0.6 || maxY - minY < 0.6) return null
-
-    val effStep = stepMm.coerceAtLeast(0.25)
-    val wallClearance = 0.22
-    val hatchLines = mutableListOf<DxfEntity>()
-    var y = minY + wallClearance
-    while (y <= maxY - wallClearance) {
-        val xs = mutableListOf<Double>()
-        allPolys.forEach { poly ->
-            for (i in poly.indices) {
-                val a = poly[i]
-                val b = poly[(i + 1) % poly.size]
-                if ((a.y <= y && b.y > y) || (b.y <= y && a.y > y)) {
-                    val t = (y - a.y) / (b.y - a.y)
-                    xs.add(a.x + t * (b.x - a.x))
-                }
-            }
-        }
-        xs.sort()
-        var k = 0
-        while (k + 1 < xs.size) {
-            var x1 = xs[k] + wallClearance
-            var x2 = xs[k + 1] - wallClearance
-            // Подрезаем концы штриха, если наклонная стенка или дуга подходит ближе 0.22 мм
-            while (x1 < x2 && minDistPointToPolyEdges(x1, y, allPolys) < wallClearance - 0.01) x1 += 0.08
-            while (x2 > x1 && minDistPointToPolyEdges(x2, y, allPolys) < wallClearance - 0.01) x2 -= 0.08
-
-            val midX = (x1 + x2) / 2.0
-            val inTarget = isPointInPolygon(midX, y, targetPoly)
-            val inAnyHole = holePolys.any { isPointInPolygon(midX, y, it) }
-            if (x2 - x1 > 0.25 && inTarget && !inAnyHole && minDistPointToPolyEdges(midX, y, allPolys) >= wallClearance - 0.02) {
-                hatchLines.add(DxfEntity.Line(Point2D(x1, y), Point2D(x2, y)))
-            }
-            k += 2
-        }
-        y += effStep
-    }
-    return if (hatchLines.isNotEmpty()) DxfContour(entities = hatchLines, isHole = false, isEngraving = true) else null
+enum class PartCutSequenceMode(val label: String) {
+    SNAKE_Y("Змейкой по оси Y (от нуля вверх)"),
+    SNAKE_X("Змейкой по оси X (от нуля вбок)"),
+    ROWS_FROM_ZERO_Y("Строго рядами от нуля по Y"),
+    ROWS_FROM_ZERO_X("Строго рядами от нуля по X")
 }
 
-private fun sheetToLocal(placed: PlacedPart, sheetX: Double, sheetY: Double): Point2D {
-    val rad = Math.toRadians(placed.rotationAngle)
-    val cosA = cos(rad); val sinA = sin(rad)
-    val mx = if (placed.mirrorX) -1.0 else 1.0
-    val my = if (placed.mirrorY) -1.0 else 1.0
-    val dx = sheetX - placed.x; val dy = sheetY - placed.y
-    val screenLx = (dx * cosA + dy * sinA) * mx
-    val screenLy = (-dx * sinA + dy * cosA) * my
-    return Point2D(screenLx, placed.part.height - screenLy)
-}
-
-fun toggleHatchAtPoint(placed: PlacedPart, sheetX: Double, sheetY: Double, stepMm: Double = 0.5): PlacedPart {
-    val localPt = sheetToLocal(placed, sheetX, sheetY)
-    var bestIdx = -1
-    var bestArea = Double.MAX_VALUE
-    placed.part.contours.forEachIndexed { idx, c ->
-        if (!c.isEngraving) {
-            val poly = contourToPolygon(c)
-            if (isPointInPolygon(localPt.x, localPt.y, poly)) {
-                val area = (poly.maxOf { it.x } - poly.minOf { it.x }) * (poly.maxOf { it.y } - poly.minOf { it.y })
-                if (area < bestArea) {
-                    bestArea = area
-                    bestIdx = idx
-                }
-            }
+data class SheetConfig(
+    val sheetWidth: Double = 2500.0,
+    val sheetHeight: Double = 1250.0,
+    val thickness: Double = 2.0,
+    val metalType: MetalType = MetalType.BLACK_STEEL,
+    val edgeMargin: Double = 10.0,
+    val partSpacing: Double = 5.0,
+    val kerfCorrection: Boolean = false,
+    val filmEvaporation: Boolean = false,
+    val pierceMode: PierceMode = PierceMode.NORMAL,
+    val sprintLineCut: Boolean = false,
+    val outerLeadInLength: Double = 3.0,
+    val holeLeadInLength: Double = 2.0,
+    val arcLeadIn: Boolean = false,
+    val transitionMode: TransitionMode = TransitionMode.LIFT_HEAD,
+    val posLevel: Double = 40.0,
+    val useMicrojoints: Boolean = true,
+    val microjointWidthMm: Double = 0.40,
+    val microjointPlacement: MicrojointPlacement = MicrojointPlacement.END_OF_CUT,
+    val prePierceAll: Boolean = true,
+    val sheetMeasure: Boolean = false,
+    val autoLoadSheet: Boolean = true,
+    val loadType: SheetLoadType = SheetLoadType.AUTO_FULL,
+    val autoRotateForEconomy: Boolean = true,
+    val nestInScrapWindows: Boolean = true,
+    val markingMode: MarkingMode = MarkingMode.ENGRAVING,
+    val nestAlignment: NestAlignment = NestAlignment.BOTTOM_LEFT,
+    val nestOrientation: NestOrientation = NestOrientation.AUTO,
+    val contourDirection: ContourCutDirection = ContourCutDirection.AUTO,
+    val cutSequenceMode: PartCutSequenceMode = PartCutSequenceMode.SNAKE_Y
+) {
+    fun getTrumpfTechTable(): String {
+        val prefix = if (metalType == MetalType.BLACK_STEEL) "ST" else "SS"
+        val gas = if (metalType == MetalType.BLACK_STEEL) "O2" else "N2"
+        val tCode = when {
+            thickness <= 1.0 -> "010"
+            thickness <= 1.3 -> "013"
+            thickness <= 1.5 -> "015"
+            thickness <= 2.0 -> "020"
+            thickness <= 2.5 -> "025"
+            thickness <= 3.0 -> "030"
+            thickness <= 4.0 -> "040"
+            thickness <= 5.0 -> "050"
+            thickness <= 6.0 -> "060"
+            thickness <= 8.0 -> "080"
+            thickness <= 10.0 -> "100"
+            thickness <= 12.0 -> "120"
+            thickness <= 15.0 -> "150"
+            thickness <= 16.0 -> "160"
+            else -> "200"
         }
+        return "${prefix}${tCode}MD0-${gas}S0-30-2"
     }
-    if (bestIdx == -1) return placed
-    val targetContour = placed.part.contours[bestIdx]
-    val targetPoly = contourToPolygon(targetContour)
 
-    val hasExistingHatch = placed.part.contours.any { c ->
-        c.isEngraving && c.entities.size > 2 && c.entities.any { ent ->
-            isPointInPolygon((ent.start.x + ent.end.x) / 2.0, (ent.start.y + ent.end.y) / 2.0, targetPoly)
-        }
+    fun getSheetHeaderThickness(): Double = when {
+        thickness <= 1.0 -> 1.0
+        thickness <= 1.3 -> 1.3
+        thickness <= 1.5 -> 1.5
+        thickness <= 2.0 -> 2.0
+        thickness <= 2.5 -> 2.5
+        thickness <= 3.0 -> 3.0
+        thickness <= 4.0 -> 4.0
+        thickness <= 5.0 -> 5.0
+        thickness <= 6.0 -> 6.0
+        thickness <= 8.0 -> 8.0
+        thickness <= 10.0 -> 10.0
+        thickness <= 12.0 -> 12.0
+        thickness <= 15.0 -> 15.0
+        thickness <= 16.0 -> 16.0
+        else -> 20.0
     }
 
-    if (hasExistingHatch) {
-        // Снимаем штриховку и предварительную обводку контуров, оставляя только резку
-        val cleanCutContours = placed.part.contours.filter { !it.isEngraving }
-        return placed.copy(part = placed.part.copy(contours = cleanCutContours))
-    } else {
-        val hatch = buildHatchForTargetContour(placed.part, targetContour, stepMm) ?: return placed
-        val baseCutContours = placed.part.contours.filter { !it.isEngraving }
-        // 1) Сначала жёлтая обводка наружного и внутренних контуров
-        val outlineEngraveContours = baseCutContours.map { c ->
-            c.copy(isEngraving = true)
-        }
-        // 2) Затем штриховка внутри контура
-        // 3) Затем обычная вырезка по контуру
-        val orderedContours = outlineEngraveContours + listOf(hatch) + baseCutContours
-        return placed.copy(part = placed.part.copy(contours = orderedContours))
+    fun getKerfWidthMm(): Double = when {
+        thickness <= 1.5 -> 0.16
+        thickness <= 3.0 -> 0.20
+        thickness <= 6.0 -> 0.28
+        thickness <= 10.0 -> 0.35
+        else -> 0.45
     }
 }
 
-fun toggleContourEngravingAtPoint(placed: PlacedPart, sheetX: Double, sheetY: Double): PlacedPart {
-    val localPt = sheetToLocal(placed, sheetX, sheetY)
-    var bestIdx = -1
-    var bestDist = 15.0
-    placed.part.contours.forEachIndexed { idx, c ->
-        c.entities.forEach { ent ->
-            val d = when (ent) {
-                is DxfEntity.Line -> {
-                    val midX = (ent.start.x + ent.end.x) / 2.0; val midY = (ent.start.y + ent.end.y) / 2.0
-                    minOf(hypot(localPt.x - ent.start.x, localPt.y - ent.start.y), hypot(localPt.x - midX, localPt.y - midY))
-                }
-                is DxfEntity.Arc -> abs(hypot(localPt.x - ent.center.x, localPt.y - ent.center.y) - ent.radius)
-            }
-            if (d < bestDist) {
-                bestDist = d
-                bestIdx = idx
-            }
-        }
-    }
-    if (bestIdx == -1) return placed
-    val updated = placed.part.contours.toMutableList()
-    val cur = updated[bestIdx]
-    updated[bestIdx] = cur.copy(isEngraving = !cur.isEngraving)
-    return placed.copy(part = placed.part.copy(contours = updated))
-}
+data class NestingStats(
+    val sheetAreaM2: Double,
+    val partsAreaM2: Double,
+    val utilizationPercent: Double,
+    val sheetWeightKg: Double,
+    val partsWeightKg: Double,
+    val totalPierces: Int,
+    val estimatedMinutes: Double,
+    val totalCutLengthM: Double = 0.0
+)
+// === END БЛОК 2 ===
+
 
 // === БЛОК 3: ПАНЕЛЬ УПРАВЛЕНИЯ ВЫДЕЛЕННОЙ ДЕТАЛЬЮ, ПОРЯДКОМ РЕЗКИ ИЛИ РЯДОМ ===
 @Composable
