@@ -38,6 +38,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
+
 // === БЛОК 1: ЗАВОДСКИЕ ТОЛЩИНЫ TRUMPF, ТЁМНАЯ CAD/CAM ТЕМА И ТОЧКА ВХОДА ===
 private val STEEL_THICKNESSES = listOf(0.8, 1.0, 1.2, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 12.0, 15.0, 16.0, 20.0)
 private val STAINLESS_THICKNESSES = listOf(0.8, 1.0, 1.2, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 12.0)
@@ -67,6 +68,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
         incomingFileUri = extractIncomingUri(intent)
         setContent {
             MaterialTheme(colorScheme = TrumpfDarkColorScheme) {
@@ -114,6 +116,8 @@ class MainActivity : ComponentActivity() {
         return null
     }
 }
+// === END БЛОК 1 ===
+
 
 // === БЛОК 2: СОСТОЯНИЕ ЭКРАНА И ВСЕ ТЕХНОЛОГИЧЕСКИЕ ПАРАМЕТРЫ TRUMPF ===
 @OptIn(ExperimentalMaterial3Api::class)
@@ -1058,7 +1062,8 @@ fun NesterScreen(
                                         }
                                     }
                                 }
-                                     // === БЛОК 9: РАБОЧИЙ ХОЛСТ РАСКРОЯ, ПАНЕЛЬ ДЕТАЛИ И СОХРАНЕНИЕ .LST ===
+
+                                // === БЛОК 9: РАБОЧИЙ ХОЛСТ РАСКРОЯ, ПАНЕЛЬ ДЕТАЛИ И СОХРАНЕНИЕ .LST ===
                                 if (isNesting) {
                                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                         CircularProgressIndicator(modifier = Modifier.size(18.dp), strokeWidth = 2.dp, color = Color(0xFF38BDF8))
@@ -1086,11 +1091,15 @@ fun NesterScreen(
                                     showMicrojointsOverlay = showMicrojointsOverlay, onShowMicrojointsOverlayChange = { showMicrojointsOverlay = it },
                                     zoomScale = zoomScale, onZoomScaleChange = { zoomScale = it },
                                     panOffset = panOffset, onPanOffsetChange = { panOffset = it },
-                                    onOpenFullScreen = { isFullScreenCanvas = true },
+                                    onOpenFullScreen = {
+                                        (context as? ComponentActivity)?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                                        isFullScreenCanvas = true
+                                    },
                                     onOpenSnapDialog = { showSnapDistanceDialog = true },
                                     onDuplicateSelected = ::duplicateSelectedParts,
                                     onRequestDeletePart = { deleteTargetPartIndex = it; showDeleteChoiceDialog = true }
                                 )
+
                                 SelectedPartControls(
                                     placedParts = placedParts, selectedIndices = selectedIndices,
                                     onPlacedPartsChange = ::applyPlacedPartsWithHistory, onSelectedIndicesChange = { selectedIndices = it },
@@ -1132,11 +1141,14 @@ fun NesterScreen(
             }
         }
     }
-    // === БЛОК 10: ПОЛНОЭКРАННЫЙ ХОЛСТ РАСКРОЯ ===
+    // === END БЛОК 9 ===
+
+    // === БЛОК 10: ПОЛНОЭКРАННЫЙ ХОЛСТ РАСКРОЯ (ЕДИНСТВЕННОЕ ОКНО С ГОРИЗОНТАЛЬНОЙ ОРИЕНТАЦИЕЙ) ===
     fun closeFullScreenAndUnlockScroll() {
         zoomScale = 1f; panOffset = Offset.Zero; selectedIndices = emptySet()
         boxSelectMode = false; multiSelectTapMode = false; hatchTapMode = false; contourEngraveMode = false; movePartsMode = false
         isFullScreenCanvas = false
+        (context as? ComponentActivity)?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
     }
 
     if (isFullScreenCanvas) {
@@ -1185,6 +1197,7 @@ fun NesterScreen(
             }
         }
     }
+    // === END БЛОК 10 ===
 
     // === БЛОК 11: ДИАЛОГИ МАГНИТА, УДАЛЕНИЯ, О ПРОГРАММЕ И ЛИЦЕНЗИЯ ===
     if (showSnapDistanceDialog) {
