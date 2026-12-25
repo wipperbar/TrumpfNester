@@ -325,7 +325,7 @@ object TrumpfLstGenerator {
         return sb.toString()
     }
 
-    // === БЛОК 3: ПОДПРОГРАММА ДЕТАЛИ (СТУПЕНЧАТАЯ ДУГОВАЯ ВРЕЗКА TRUTOPS И МИКРОПЕРЕМЫЧКИ) ===
+    // === БЛОК 3: ПОДПРОГРАММА ДЕТАЛИ (ОБХОД ПО/ПРОТИВ ЧАСОВОЙ, СТУПЕНЧАТАЯ ВРЕЗКА И МИКРОПЕРЕМЫЧКИ) ===
     private fun writeSubprogram(
         sb: StringBuilder,
         subName: String,
@@ -397,11 +397,18 @@ object TrumpfLstGenerator {
                 return@forEachIndexed
             }
             val isHole = contour.isHole
-            val isCcw = isContourCcw(contour)
+            val rawCcw = isContourCcw(contour)
+            val needReverse = when (config.contourDirection) {
+                ContourCutDirection.AUTO -> false
+                ContourCutDirection.CLOCKWISE -> rawCcw
+                ContourCutDirection.COUNTER_CLOCKWISE -> !rawCcw
+            }
+            val directedContour = if (needReverse) reverseContourEntities(contour) else contour
+            val isCcw = isContourCcw(directedContour)
             val workEntities = if (!config.kerfCorrection && !isGrid && halfKerf > 0.001) {
-                offsetContourEntities(contour, if (isHole) -halfKerf else halfKerf, isCcw)
+                offsetContourEntities(directedContour, if (isHole) -halfKerf else halfKerf, isCcw)
             } else {
-                contour.entities
+                directedContour.entities
             }
 
             val startPt = workEntities.first().start
@@ -473,6 +480,7 @@ object TrumpfLstGenerator {
                 }
                 curX = startPt.x; curY = startPt.y
             }
+
             val applyMj = config.useMicrojoints && !isGrid && !isHole && config.microjointWidthMm > 0.05
             val mjGap = config.microjointWidthMm.coerceIn(0.1, 5.0)
             val oppIdx = if (applyMj && config.microjointPlacement == MicrojointPlacement.END_AND_OPPOSITE && workEntities.size >= 2) {
@@ -531,27 +539,30 @@ object TrumpfLstGenerator {
         sb.appendLine("${nextN()}M02;PROGRAM_STOP")
         sb.appendLine("STOP_TEXT")
     }
+    // === END БЛОК 3 ===
 
-
-
-
-
-    // === БЛОК 4: ГЕОМЕТРИЯ КОНТУРОВ (ПОИСК ПРОТИВОПОЛОЖНОГО УГЛА, KERF И ТОЧКА ВРЕЗКИ) ===
-    private fun findOppositeEntityIndex(entities: List<DxfEntity>, startPt: Point2D): Int {
-        var bestIdx = -1
-        var maxDist = 0.0
-        entities.forEachIndexed { idx, ent ->
-            if (ent is DxfEntity.Line && idx < entities.lastIndex) {
-                val midX = (ent.start.x + ent.end.x) * 0.5
-                val midY = (ent.start.y + ent.end.y) * 0.5
-                val d = hypot(midX - startPt.x, midY - startPt.y)
-                if (d > maxDist) {
-                    maxDist = d
-                    bestIdx = idx
-                }
+    // === БЛОК 4: ГЕОМЕТРИЧЕСКИЕ ФУНКЦИИ (ОБХОД CW/CCW, СМЕЩЕНИЕ КЕРФА, ВРЕЗКА И ПЕРЕМЫЧКИ) ===
+    private fun reverseContourEntities(contour: DxfContour): DxfContour {
+        val rev = contour.entities.asReversed().map { e ->
+            when (e) {
+                is DxfEntity.Line -> DxfEntity.Line(e.end, e.start)
+                is DxfEntity.Arc -> if (e.isFullCircle) e else e.copy(
+                    start = e.end,
+                    end = e.start,
+                    startAngleDeg = e.endAngleDeg,
+                    endAngleDeg = e.startAngleDeg
+                )
             }
         }
-        return bestIdx
+        return contour.copy(entities = rev)
+    }
+
+    private fun isContourCcw(contour: DxfContour): Boolean {
+        var area2 = 0.0
+        contour.entities.forEach { e ->
+            area2 += (e.start.x * e.end.y - e.end.x * e.start.y)
+        }
+        return area2 >= 0.0
     }
 
     private fun emitEntityMove(
@@ -566,73 +577,30 @@ object TrumpfLstGenerator {
             is DxfEntity.Line -> {
                 val dx = entity.end.x - curX
                 val dy = entity.end.y - curY
-                if (abs(dx) > 0.001 || abs(dy) > 0.001) {
+                if (abs(dx) > 0.0005 || abs(dy) > 0.0005) {
                     sb.appendLine("${nextN()}G01X${f3(dx)}Y${f3(dy)}")
                 }
                 entity.end.x to entity.end.y
             }
             is DxfEntity.Arc -> {
-                val dx = entity.end.x - curX
-                val dy = entity.end.y - curY
-                val iOff = entity.center.x - curX
-                val jOff = entity.center.y - curY
-                sb.appendLine("${nextN()}G03X${f3(dx)}Y${f3(dy)}I${f3(iOff)}J${f3(jOff)}")
-                entity.end.x to entity.end.y
+                if (entity.isFullCircle) {
+                    val iRel = entity.center.x - curX
+                    val jRel = entity.center.y - curY
+                    sb.appendLine("${nextN()}G03I${f3(iRel)}J${f3(jRel)}")
+                    curX to curY
+                } else {
+                    val dx = entity.end.x - curX
+                    val dy = entity.end.y - curY
+                    val iRel = entity.center.x - curX
+                    val jRel = entity.center.y - curY
+                    val sweep = (entity.endAngleDeg - entity.startAngleDeg + 360.0) % 360.0
+                    val gCode = if (sweep  entity.startAngleDeg) "G03" else "G02"
+                    sb.appendLine("${nextN()}$gCode X${f3(dx)}Y${f3(dy)}I${f3(iRel)}J${f3(jRel)}")
+                    entity.end.x to entity.end.y
+                }
             }
         }
     }
-
-    private fun isContourCcw(contour: DxfContour): Boolean {
-        var area2 = 0.0
-        contour.entities.forEach { ent ->
-            area2 += (ent.start.x * ent.end.y - ent.end.x * ent.start.y)
-        }
-        return area2 >= 0.0
-    }
-
-    private fun offsetContourEntities(contour: DxfContour, deltaMm: Double, isCcw: Boolean): List<DxfEntity> {
-        val ents = contour.entities
-        if (ents.size == 1 && ents[0] is DxfEntity.Arc && (ents[0] as DxfEntity.Arc).isFullCircle) {
-            val c = ents[0] as DxfEntity.Arc
-            val newR = (c.radius + deltaMm).coerceAtLeast(0.2)
-            val newStart = Point2D(c.center.x + newR, c.center.y)
-            return listOf(c.copy(radius = newR, start = newStart, end = newStart))
-        }
-        data class Seg(val p1: Point2D, val p2: Point2D, val orig: DxfEntity)
-        val outSign = if (isCcw) 1.0 else -1.0
-        val shifted = ents.map { ent ->
-            val dx = ent.end.x - ent.start.x
-            val dy = ent.end.y - ent.start.y
-            val len = hypot(dx, dy).takeIf { it > 1e-6 } ?: 1.0
-            val nx = (dy / len) * outSign * deltaMm
-            val ny = (-dx / len) * outSign * deltaMm
-            Seg(Point2D(ent.start.x + nx, ent.start.y + ny), Point2D(ent.end.x + nx, ent.end.y + ny), ent)
-        }
-        fun intersectLines(a1: Point2D, a2: Point2D, b1: Point2D, b2: Point2D): Point2D {
-            val d1x = a2.x - a1.x; val d1y = a2.y - a1.y
-            val d2x = b2.x - b1.x; val d2y = b2.y - b1.y
-            val denom = d1x * d2y - d1y * d2x
-            if (abs(denom) < 1e-6) return a2
-            val t = ((b1.x - a1.x) * d2y - (b1.y - a1.y) * d2x) / denom
-            return Point2D(a1.x + t * d1x, a1.y + t * d1y)
-        }
-        val corners = shifted.indices.map { i ->
-            val prev = shifted[(i - 1 + shifted.size) % shifted.size]
-            val cur = shifted[i]
-            intersectLines(prev.p1, prev.p2, cur.p1, cur.p2)
-        }
-        return shifted.indices.map { i ->
-            val s = corners[i]
-            val e = corners[(i + 1) % corners.size]
-            val orig = shifted[i].orig
-            if (orig is DxfEntity.Arc) {
-                orig.copy(radius = (orig.radius + deltaMm).coerceAtLeast(0.2), start = s, end = e)
-            } else {
-                DxfEntity.Line(s, e)
-            }
-        }
-    }
-
     private fun computePiercePointFromEntities(
         entities: List<DxfEntity>,
         startPt: Point2D,
@@ -640,24 +608,80 @@ object TrumpfLstGenerator {
         isHole: Boolean,
         isCcw: Boolean
     ): Point2D {
-        if (leadLen <= 0.0 || entities.isEmpty()) return startPt
+        if (leadLen <= 0.01 || entities.isEmpty()) return startPt
         val first = entities.first()
         if (first is DxfEntity.Arc && first.isFullCircle) {
-            val pierceR = if (isHole) {
-                (first.radius - leadLen).coerceAtLeast(0.5)
-            } else {
-                first.radius + leadLen
-            }
-            return Point2D(first.center.x + pierceR, first.center.y)
+            val pr = if (isHole) (first.radius - leadLen).coerceAtLeast(0.4) else (first.radius + leadLen)
+            return Point2D(first.center.x + pr, first.center.y)
         }
         val dx = first.end.x - first.start.x
         val dy = first.end.y - first.start.y
-        val len = hypot(dx, dy).takeIf { it > 0.0001 } ?: 1.0
+        val len = hypot(dx, dy).takeIf { it > 1e-5 } ?: return startPt
         val outX = (dy / len) * (if (isCcw) 1.0 else -1.0)
         val outY = (-dx / len) * (if (isCcw) 1.0 else -1.0)
         val sign = if (isHole) -1.0 else 1.0
         return Point2D(startPt.x + outX * leadLen * sign, startPt.y + outY * leadLen * sign)
     }
+
+    private fun offsetContourEntities(contour: DxfContour, offsetDist: Double, isCcw: Boolean): List<DxfEntity> {
+        if (abs(offsetDist) < 1e-4) return contour.entities
+        return contour.entities.map { e ->
+            when (e) {
+                is DxfEntity.Line -> {
+                    val dx = e.end.x - e.start.x
+                    val dy = e.end.y - e.start.y
+                    val len = hypot(dx, dy).takeIf { it > 1e-6 } ?: return@map e
+                    val nx = (dy / len) * (if (isCcw) 1.0 else -1.0) * offsetDist
+                    val ny = (-dx / len) * (if (isCcw) 1.0 else -1.0) * offsetDist
+                    DxfEntity.Line(Point2D(e.start.x + nx, e.start.y + ny), Point2D(e.end.x + nx, e.end.y + ny))
+                }
+                is DxfEntity.Arc -> {
+                    val newR = (e.radius + offsetDist).coerceAtLeast(0.2)
+                    if (e.isFullCircle) {
+                        e.copy(radius = newR, start = Point2D(e.center.x + newR, e.center.y), end = Point2D(e.center.x + newR, e.center.y))
+                    } else {
+                        val sRad = Math.toRadians(e.startAngleDeg)
+                        val eRad = Math.toRadians(e.endAngleDeg)
+                        e.copy(
+                            radius = newR,
+                            start = Point2D(e.center.x + newR * cos(sRad), e.center.y + newR * sin(sRad)),
+                            end = Point2D(e.center.x + newR * cos(eRad), e.center.y + newR * sin(eRad))
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    private fun findOppositeEntityIndex(entities: List<DxfEntity>, startPt: Point2D): Int {
+        var bestIdx = -1
+        var maxDist = 0.0
+        entities.dropLast(1).forEachIndexed { idx, ent ->
+            if (ent is DxfEntity.Line) {
+                val mx = (ent.start.x + ent.end.x) * 0.5
+                val my = (ent.start.y + ent.end.y) * 0.5
+                val d = hypot(mx - startPt.x, my - startPt.y)
+                if (d > maxDist) {
+                    maxDist = d
+                    bestIdx = idx
+                }
+            }
+        }
+        return bestIdx
+    }
+
+    fun applySavedFileName(rawLst: String, savedFileName: String): String {
+        val cleanName = savedFileName.trim().ifEmpty { "TRUMPF3030.LST" }
+        val baseUpper = cleanName.substringBeforeLast('.').uppercase(Locale.US).ifEmpty { "TRUMPF3030" }
+        return rawLst.replace(Regex("""^(DA,')[^']+('.*)$""", RegexOption.MULTILINE)) { m ->
+            val oldName = m.groupValues[1]
+            if (oldName.startsWith("SP") || oldName.startsWith("G")) m.value
+            else "${m.groupValues[1]}$baseUpper.LST${m.groupValues[2]}"
+        }
+    }
+}
+// === END БЛОК 4 ===
+  
 
     // === БЛОК 5: ОБМЕН БЛОКАМИ КОДА С РЕДАКТОРОМ .LST ===
     fun applySavedFileName(lstText: String, rawFileName: String): String {
