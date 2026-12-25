@@ -462,6 +462,8 @@ fun NestCanvasBox(
     onShowLeadInsChange: (Boolean) -> Unit,
     showCutPath: Boolean,
     onShowCutPathChange: (Boolean) -> Unit,
+    showMicrojointsOverlay: Boolean = false,
+    onShowMicrojointsOverlayChange: (Boolean) -> Unit = {},
     zoomScale: Float,
     onZoomScaleChange: (Float) -> Unit,
     panOffset: Offset,
@@ -478,6 +480,7 @@ fun NestCanvasBox(
     var isDraggingOverlapping by remember { mutableStateOf(false) }
     var longPressMenuPartIndex by remember { mutableIntStateOf(-1) }
     var longPressSheetPt by remember { mutableStateOf(Offset.Zero) }
+    var expandedToolId by remember { mutableStateOf<String?>(null) }
 
     val latestPlacedParts by rememberUpdatedState(placedParts)
     val latestSelectedIndices by rememberUpdatedState(selectedIndices)
@@ -486,9 +489,14 @@ fun NestCanvasBox(
     val latestMovePartsMode by rememberUpdatedState(movePartsMode)
     val isFullScreenMode = !showExpandButton
 
+    Column(modifier = modifier) {
+
+
     // === БЛОК 6: ОБРАБОТКА ЖЕСТОВ ЗУМА, ВЫДЕЛЕНИЯ И ПЕРЕТАСКИВАНИЯ (ТОЛЬКО ПО ПЕРЕКЛЮЧАТЕЛЮ) ===
     Box(
-        modifier = modifier
+        modifier = Modifier
+            .weight(1f)
+            .fillMaxWidth()
             .background(Color(0xFF090D16))
             .clipToBounds()
             .pointerInput(sW, sH, currentCfg, multiSelectTapMode, boxSelectMode, hatchTapMode, contourEngraveMode, isFullScreenMode) {
@@ -865,7 +873,7 @@ fun NestCanvasBox(
                         }
                     }
 
-                    // === БЛОК 9: ОТРИСОВКА ВРЕЗОК, ТРАЕКТОРИИ РЕЗКИ (НОМЕРА И ПЕРЕХОДЫ) И МАГНИТА ===
+                     // === БЛОК 9: ОТРИСОВКА ВРЕЗОК, МИКРОПЕРЕМЫЧЕК, ТРАЕКТОРИИ РЕЗКИ И МАГНИТА ===
                     if (showLeadIns && !placed.isGridCut && !contour.isEngraving && contour.entities.isNotEmpty()) {
                         val first = contour.entities.first()
                         val startPt = first.start
@@ -889,6 +897,32 @@ fun NestCanvasBox(
                         drawLine(Color(0xFF00E5FF), pStartPx, pEndPx, strokeWidth = (2.2f / zoomScale).coerceAtLeast(1f))
                         drawCircle(Color(0xFFFF1744), radius = (3.5f / zoomScale).coerceAtLeast(1.5f), center = pStartPx)
                     }
+
+                    // Подсветка мест установки микроперемычек на наружном контуре
+                    if (showMicrojointsOverlay && currentCfg.useMicrojoints && !placed.isGridCut && !contour.isHole && !contour.isEngraving && contour.entities.isNotEmpty()) {
+                        val mjR = (4.5f / zoomScale).coerceAtLeast(2f)
+                        val endPt = contour.entities.last().end
+                        val endPx = transform(endPt.x, endPt.y)
+                        drawCircle(Color(0xFF10B981), radius = mjR, center = endPx)
+                        drawCircle(Color.White, radius = mjR, center = endPx, style = Stroke(width = 1.2f / zoomScale))
+
+                        if (currentCfg.microjointPlacement == MicrojointPlacement.END_AND_OPPOSITE && contour.entities.size >= 2) {
+                            val startPt = contour.entities.first().start
+                            var bestEnt: DxfEntity? = null
+                            var maxD = 0.0
+                            contour.entities.dropLast(1).forEach { ent ->
+                                val mxPt = (ent.start.x + ent.end.x) * 0.5
+                                val myPt = (ent.start.y + ent.end.y) * 0.5
+                                val d = hypot(mxPt - startPt.x, myPt - startPt.y)
+                                if (d > maxD) { maxD = d; bestEnt = ent }
+                            }
+                            bestEnt?.let { opp ->
+                                val oppPx = transform((opp.start.x + opp.end.x) * 0.5, (opp.start.y + opp.end.y) * 0.5)
+                                drawCircle(Color(0xFF10B981), radius = mjR, center = oppPx)
+                                drawCircle(Color.White, radius = mjR, center = oppPx, style = Stroke(width = 1.2f / zoomScale))
+                            }
+                        }
+                    }
                 }
 
                 if (isSelected) {
@@ -902,7 +936,6 @@ fun NestCanvasBox(
                 }
             }
 
-            // Подсветка траектории резки (очередь 1, 2, 3... и холостые переходы лазерной головки со стрелками)
             if (showCutPath && placedParts.isNotEmpty()) {
                 val pathDash = PathEffect.dashPathEffect(floatArrayOf(10f / zoomScale, 6f / zoomScale), 0f)
                 val pathStroke = (2.2f / zoomScale).coerceAtLeast(1f)
@@ -913,7 +946,7 @@ fun NestCanvasBox(
                     isAntiAlias = true
                     isFakeBoldText = true
                 }
-                var prevCenterPx = Offset(0f, sH * scale) // Старт лазерной головки из нулевой точки станка (X0, Y_bottom)
+                var prevCenterPx = Offset(0f, sH * scale)
                 placedParts.forEachIndexed { idx, placed ->
                     val b = getPartBoundsMm(placed)
                     val curCenterPx = Offset((((b[0] + b[2]) / 2.0) * scale).toFloat(), (((b[1] + b[3]) / 2.0) * scale).toFloat())
@@ -950,168 +983,167 @@ fun NestCanvasBox(
                 drawLine(Color(0xFF00E5FF), Offset(spx.x, spx.y - rSnap * 1.6f), Offset(spx.x, spx.y + rSnap * 1.6f), sw)
             }
         }
+        // === БЛОК 10: НИЖНЯЯ ПАНЕЛЬ ИКОНОК ПОД ЛИСТОМ (АККОРДЕОН С ВЫЕЗЖАЮЩИМИ НАЗВАНИЯМИ И ЗЕЛЁНОЙ ПОДСВЕТКОЙ) ===
+        val activeGreen = Color(0xFF10B981)
+        val idleBg = Color(0xFF1E293B)
 
-        // === БЛОК 10: ПАНЕЛЬ КНОПОК ИНСТРУМЕНТОВ В САМОМ НИЗУ ХОЛСТА ===
-        Column(
-            modifier = Modifier.align(Alignment.BottomCenter).padding(6.dp),
-            horizontalAlignment = Alignment.CenterHorizontally,
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+        @Composable
+        fun ToolIconChip(
+            id: String,
+            label: String,
+            isActive: Boolean,
+            onClick: () -> Unit,
+            drawGlyph: androidx.compose.ui.graphics.drawscope.DrawScope.(Color) -> Unit
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                SmallFloatingActionButton(
-                    onClick = { onShowCutPathChange(!showCutPath) },
-                    containerColor = if (showCutPath) Color(0xFF38BDF8) else Color(0xCC1E293B)
+            val isExpanded = expandedToolId == id
+            val bg = if (isActive) activeGreen else idleBg
+            val fg = if (isActive) Color(0xFF090D16) else Color(0xFFE2E8F0)
+            Surface(
+                onClick = {
+                    expandedToolId = if (isExpanded) null else id
+                    onClick()
+                },
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
+                color = bg,
+                border = androidx.compose.foundation.BorderStroke(1.dp, if (isActive) activeGreen else Color(0xFF334155))
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
                 ) {
-                    Text(
-                        text = "Траектория",
-                        color = if (showCutPath) Color(0xFF090D16) else Color(0xFFE2E8F0),
-                        style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier.padding(horizontal = 6.dp)
-                    )
-                }
-
-                SmallFloatingActionButton(
-                    onClick = { onShowLeadInsChange(!showLeadIns) },
-                    containerColor = if (showLeadIns) Color(0xFF38BDF8) else Color(0xCC1E293B)
-                ) {
-                    Text(
-                        text = "Врезки",
-                        color = if (showLeadIns) Color(0xFF090D16) else Color(0xFFE2E8F0),
-                        style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier.padding(horizontal = 6.dp)
-                    )
-                }
-
-                SmallFloatingActionButton(
-                    onClick = {
-                        val next = !hatchTapMode
-                        onHatchTapModeChange(next)
-                        if (next) {
-                            onBoxSelectModeChange(false); onMultiSelectTapModeChange(false)
-                            onContourEngraveModeChange(false); onMovePartsModeChange(false)
-                        }
-                    },
-                    containerColor = if (hatchTapMode) Color(0xFFFACC15) else Color(0xCC1E293B)
-                ) {
-                    Text(
-                        text = "Штрих",
-                        color = if (hatchTapMode) Color(0xFF090D16) else Color(0xFFE2E8F0),
-                        style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier.padding(horizontal = 6.dp)
-                    )
-                }
-
-                SmallFloatingActionButton(
-                    onClick = {
-                        val next = !contourEngraveMode
-                        onContourEngraveModeChange(next)
-                        if (next) {
-                            onBoxSelectModeChange(false); onMultiSelectTapModeChange(false)
-                            onHatchTapModeChange(false); onMovePartsModeChange(false)
-                        }
-                    },
-                    containerColor = if (contourEngraveMode) Color(0xFFFACC15) else Color(0xCC1E293B)
-                ) {
-                    Text(
-                        text = "Грав",
-                        color = if (contourEngraveMode) Color(0xFF090D16) else Color(0xFFE2E8F0),
-                        style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier.padding(horizontal = 6.dp)
-                    )
-                }
-            }
-
-            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                // Переключатель «Двигать детали» доступен ТОЛЬКО в увеличенном полноэкранном режиме
-                if (!showExpandButton) {
-                    SmallFloatingActionButton(
-                        onClick = {
-                            val next = !movePartsMode
-                            onMovePartsModeChange(next)
-                            if (next) {
-                                onBoxSelectModeChange(false); onMultiSelectTapModeChange(false)
-                                onHatchTapModeChange(false); onContourEngraveModeChange(false)
-                            }
-                        },
-                        containerColor = if (movePartsMode) Color(0xFFFB923C) else Color(0xCC1E293B)
-                    ) {
+                    Canvas(modifier = Modifier.size(16.dp)) { drawGlyph(fg) }
+                    androidx.compose.animation.AnimatedVisibility(visible = isExpanded) {
                         Text(
-                            text = if (movePartsMode) "Двигать: ВКЛ" else "Двигать",
-                            color = if (movePartsMode) Color(0xFF090D16) else Color(0xFFE2E8F0),
+                            text = label,
+                            color = fg,
                             style = MaterialTheme.typography.labelSmall,
-                            modifier = Modifier.padding(horizontal = 6.dp)
-                        )
-                    }
-                }
-
-                SmallFloatingActionButton(
-                    onClick = {
-                        val next = !boxSelectMode
-                        onBoxSelectModeChange(next)
-                        if (next) {
-                            onMultiSelectTapModeChange(false); onHatchTapModeChange(false)
-                            onContourEngraveModeChange(false); onMovePartsModeChange(false)
-                        }
-                    },
-                    containerColor = if (boxSelectMode) Color(0xFF10B981) else Color(0xCC1E293B)
-                ) {
-                    Text(
-                        text = "Рамка",
-                        color = if (boxSelectMode) Color(0xFF090D16) else Color(0xFFE2E8F0),
-                        style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier.padding(horizontal = 6.dp)
-                    )
-                }
-
-                SmallFloatingActionButton(
-                    onClick = {
-                        val next = !multiSelectTapMode
-                        onMultiSelectTapModeChange(next)
-                        if (next) {
-                            onBoxSelectModeChange(false); onHatchTapModeChange(false)
-                            onContourEngraveModeChange(false); onMovePartsModeChange(false)
-                        }
-                    },
-                    containerColor = if (multiSelectTapMode) Color(0xFF10B981) else Color(0xCC1E293B)
-                ) {
-                    Text(
-                        text = "Мульти",
-                        color = if (multiSelectTapMode) Color(0xFF090D16) else Color(0xFFE2E8F0),
-                        style = MaterialTheme.typography.labelSmall,
-                        modifier = Modifier.padding(horizontal = 6.dp)
-                    )
-                }
-
-                if (zoomScale > 1.05f) {
-                    SmallFloatingActionButton(
-                        onClick = { onZoomScaleChange(1f); onPanOffsetChange(Offset.Zero) },
-                        containerColor = Color(0xCC1E293B)
-                    ) {
-                        Text(
-                            text = "${(zoomScale * 100).roundToInt()}%",
-                            color = Color(0xFF38BDF8),
-                            style = MaterialTheme.typography.labelSmall,
-                            modifier = Modifier.padding(horizontal = 6.dp)
-                        )
-                    }
-                }
-                if (showExpandButton) {
-                    SmallFloatingActionButton(
-                        onClick = { onZoomScaleChange(1f); onPanOffsetChange(Offset.Zero); onOpenFullScreen() },
-                        containerColor = Color(0xFF38BDF8)
-                    ) {
-                        Text(
-                            text = "Экран",
-                            color = Color(0xFF090D16),
-                            style = MaterialTheme.typography.labelSmall,
-                            modifier = Modifier.padding(horizontal = 6.dp)
+                            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                            maxLines = 1
                         )
                     }
                 }
             }
         }
 
-        // === БЛОК 11: ВСПЛЫВАЮЩЕЕ МЕНЮ ПО ДОЛГОМУ НАЖАТИЮ НА ДЕТАЛЬ ===
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(Color(0xFF111827))
+                .padding(horizontal = 6.dp, vertical = 6.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(5.dp)
+        ) {
+            // Ряд 1: Траектория, Врезка, Штрих, Гравировка, Перемычки
+            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                ToolIconChip("path", "Траектория", showCutPath, { onShowCutPathChange(!showCutPath) }) { c ->
+                    drawCircle(c, radius = 2.5f, center = Offset(3f, size.height - 3f))
+                    drawCircle(c, radius = 2.5f, center = Offset(size.width - 3f, 3f))
+                    drawLine(c, Offset(3f, size.height - 3f), Offset(size.width * 0.5f, size.height * 0.5f), strokeWidth = 1.8f)
+                    drawLine(c, Offset(size.width * 0.5f, size.height * 0.5f), Offset(size.width - 3f, 3f), strokeWidth = 1.8f)
+                }
+                ToolIconChip("lead", "Врезка", showLeadIns, { onShowLeadInsChange(!showLeadIns) }) { c ->
+                    drawCircle(c, radius = 5f, center = Offset(size.width * 0.65f, size.height * 0.5f), style = Stroke(1.8f))
+                    drawLine(c, Offset(2f, size.height - 2f), Offset(size.width * 0.45f, size.height * 0.55f), strokeWidth = 2f)
+                }
+                ToolIconChip("hatch", "Штрих", hatchTapMode, {
+                    val next = !hatchTapMode
+                    onHatchTapModeChange(next)
+                    if (next) { onBoxSelectModeChange(false); onMultiSelectTapModeChange(false); onContourEngraveModeChange(false); onMovePartsModeChange(false) }
+                }) { c ->
+                    drawRect(c, style = Stroke(1.5f))
+                    drawLine(c, Offset(2f, size.height * 0.5f), Offset(size.width * 0.5f, 2f), strokeWidth = 1.5f)
+                    drawLine(c, Offset(2f, size.height - 2f), Offset(size.width - 2f, 2f), strokeWidth = 1.5f)
+                    drawLine(c, Offset(size.width * 0.5f, size.height - 2f), Offset(size.width - 2f, size.height * 0.5f), strokeWidth = 1.5f)
+                }
+                ToolIconChip("engrave", "Гравировка", contourEngraveMode, {
+                    val next = !contourEngraveMode
+                    onContourEngraveModeChange(next)
+                    if (next) { onBoxSelectModeChange(false); onMultiSelectTapModeChange(false); onHatchTapModeChange(false); onMovePartsModeChange(false) }
+                }) { c ->
+                    drawLine(c, Offset(size.width * 0.5f, 1f), Offset(size.width * 0.5f, size.height * 0.65f), strokeWidth = 2f)
+                    drawLine(c, Offset(size.width * 0.3f, size.height * 0.45f), Offset(size.width * 0.5f, size.height * 0.68f), strokeWidth = 1.6f)
+                    drawLine(c, Offset(size.width * 0.7f, size.height * 0.45f), Offset(size.width * 0.5f, size.height * 0.68f), strokeWidth = 1.6f)
+                    drawLine(c, Offset(2f, size.height - 2f), Offset(size.width - 2f, size.height - 2f), strokeWidth = 1.8f)
+                }
+                ToolIconChip("mj", "Перемычки", showMicrojointsOverlay, { onShowMicrojointsOverlayChange(!showMicrojointsOverlay) }) { c ->
+                    drawLine(c, Offset(1f, size.height * 0.5f), Offset(size.width * 0.36f, size.height * 0.5f), strokeWidth = 2.2f)
+                    drawLine(c, Offset(size.width * 0.64f, size.height * 0.5f), Offset(size.width - 1f, size.height * 0.5f), strokeWidth = 2.2f)
+                    drawCircle(c, radius = 2f, center = Offset(size.width * 0.5f, size.height * 0.5f))
+                }
+            }
+            // Ряд 2: Двигать (в полном экране), Рамка, Мульти, Свойства, Масштаб, Экран
+            Row(horizontalArrangement = Arrangement.spacedBy(5.dp), verticalAlignment = Alignment.CenterVertically) {
+                if (!showExpandButton) {
+                    ToolIconChip("move", "Двигать", movePartsMode, {
+                        val next = !movePartsMode
+                        onMovePartsModeChange(next)
+                        if (next) { onBoxSelectModeChange(false); onMultiSelectTapModeChange(false); onHatchTapModeChange(false); onContourEngraveModeChange(false) }
+                    }) { c ->
+                        val cx = size.width * 0.5f; val cy = size.height * 0.5f
+                        drawLine(c, Offset(2f, cy), Offset(size.width - 2f, cy), strokeWidth = 1.8f)
+                        drawLine(c, Offset(cx, 2f), Offset(cx, size.height - 2f), strokeWidth = 1.8f)
+                    }
+                }
+                ToolIconChip("box", "Рамка", boxSelectMode, {
+                    val next = !boxSelectMode
+                    onBoxSelectModeChange(next)
+                    if (next) { onMultiSelectTapModeChange(false); onHatchTapModeChange(false); onContourEngraveModeChange(false); onMovePartsModeChange(false) }
+                }) { c ->
+                    drawRect(c, topLeft = Offset(2f, 2f), size = Size(size.width - 4f, size.height - 4f), style = Stroke(width = 1.8f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 3f))))
+                }
+                ToolIconChip("multi", "Мульти", multiSelectTapMode, {
+                    val next = !multiSelectTapMode
+                    onMultiSelectTapModeChange(next)
+                    if (next) { onBoxSelectModeChange(false); onHatchTapModeChange(false); onContourEngraveModeChange(false); onMovePartsModeChange(false) }
+                }) { c ->
+                    drawRect(c, topLeft = Offset(1.5f, 1.5f), size = Size(size.width * 0.58f, size.height * 0.58f), style = Stroke(1.6f))
+                    drawRect(c, topLeft = Offset(size.width * 0.36f, size.height * 0.36f), size = Size(size.width * 0.58f, size.height * 0.58f), style = Stroke(1.6f))
+                }
+                ToolIconChip("props", "Свойства", longPressMenuPartIndex in placedParts.indices, {
+                    val targetIdx = selectedIndices.firstOrNull { it in placedParts.indices }
+                        ?: placedParts.indexOfLast { !it.isGridCut }
+                    if (targetIdx in placedParts.indices) {
+                        onSelectedIndicesChange(setOf(targetIdx))
+                        val b = getPartBoundsMm(placedParts[targetIdx])
+                        longPressSheetPt = Offset(((b[0] + b[2]) * 0.5).toFloat(), ((b[1] + b[3]) * 0.5).toFloat())
+                        longPressMenuPartIndex = targetIdx
+                    }
+                }) { c ->
+                    val rows = listOf(3.5f, size.height * 0.5f, size.height - 3.5f)
+                    rows.forEach { ry ->
+                        drawCircle(c, radius = 1.5f, center = Offset(2.5f, ry))
+                        drawLine(c, Offset(6f, ry), Offset(size.width - 2f, ry), strokeWidth = 1.8f)
+                    }
+                }
+                if (zoomScale > 1.05f) {
+                    Surface(
+                        onClick = { onZoomScaleChange(1f); onPanOffsetChange(Offset.Zero) },
+                        shape = androidx.compose.foundation.shape.RoundedCornerShape(10.dp),
+                        color = activeGreen
+                    ) {
+                        Text(
+                            text = "${(zoomScale * 100).roundToInt()}%",
+                            color = Color(0xFF090D16),
+                            style = MaterialTheme.typography.labelSmall,
+                            fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp)
+                        )
+                    }
+                }
+                if (showExpandButton) {
+                    ToolIconChip("screen", "Экран", false, {
+                        onZoomScaleChange(1f); onPanOffsetChange(Offset.Zero); onOpenFullScreen()
+                    }) { c ->
+                        drawLine(c, Offset(2f, 2f), Offset(6f, 2f), strokeWidth = 1.8f)
+                        drawLine(c, Offset(2f, 2f), Offset(2f, 6f), strokeWidth = 1.8f)
+                        drawLine(c, Offset(size.width - 2f, size.height - 2f), Offset(size.width - 6f, size.height - 2f), strokeWidth = 1.8f)
+                        drawLine(c, Offset(size.width - 2f, size.height - 2f), Offset(size.width - 2f, size.height - 6f), strokeWidth = 1.8f)
+                    }
+                }
+            }
+        }
+        // === БЛОК 11: ВСПЛЫВАЮЩЕЕ МЕНЮ СВОЙСТВ ДЕТАЛИ (ДОЛГОЕ НАЖАТИЕ ИЛИ КНОПКА «СВОЙСТВА») ===
         DropdownMenu(
             expanded = longPressMenuPartIndex in placedParts.indices,
             onDismissRequest = { longPressMenuPartIndex = -1 }
@@ -1181,6 +1213,12 @@ fun NestCanvasBox(
         }
     }
 }
+
+
+
+
+
+
 
 
 
