@@ -551,7 +551,8 @@ object TrumpfLstGenerator {
                     start = e.end,
                     end = e.start,
                     startAngleDeg = e.endAngleDeg,
-                    endAngleDeg = e.startAngleDeg
+                    endAngleDeg = e.startAngleDeg,
+                    isClockwise = !e.isClockwise
                 )
             }
         }
@@ -594,8 +595,7 @@ object TrumpfLstGenerator {
                     val dy = entity.end.y - curY
                     val iRel = entity.center.x - curX
                     val jRel = entity.center.y - curY
-                    val sweep = (entity.endAngleDeg - entity.startAngleDeg + 360.0) % 360.0
-                    val gCode = if (sweep > entity.startAngleDeg) "G03" else "G02"
+                    val gCode = if (entity.isClockwise) "G02" else "G03"
                     sb.appendLine("${nextN()}$gCode X${f3(dx)}Y${f3(dy)}I${f3(iRel)}J${f3(jRel)}")
                     entity.end.x to entity.end.y
                 }
@@ -672,13 +672,12 @@ object TrumpfLstGenerator {
         return bestIdx
     }
     // === END БЛОК 4 ===
-
-    // === БЛОК 5: ОБМЕН БЛОКАМИ КОДА С РЕДАКТОРОМ .LST ===
+    // === БЛОК 5: ОБМЕН БЛОКАМИ КОДА С РЕДАКТОРОМ .LST И СОХРАНЕНИЕ ТОЧНОГО РЕГИСТРА ИМЕНИ ===
     fun applySavedFileName(lstText: String, rawFileName: String): String {
         val cleanName = rawFileName.substringBeforeLast(".")
             .replace(Regex("[^A-Za-z0-9_]"), "_")
             .trim('_')
-            .take(20)
+            .take(24)
             .ifEmpty { "TRUMPF3030" }
 
         val oldHpName = Regex("""DA,'([^']+)','HP'""").find(lstText)?.groupValues?.get(1) ?: return lstText
