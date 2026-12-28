@@ -419,110 +419,149 @@ object CadFileParser {
             }
         }
     }
-    // === БЛОК 4: ГЕОМЕТРИЧЕСКИЕ УТИЛИТЫ (BULGE В ДУГУ И ПОСТРОЕНИЕ ЧАСТИ) ===
-    private fun bulgeToArc(p1: Point2D, p2: Point2D, bulge: Double): DxfEntity {
-        val dx = p2.x - p1.x; val dy = p2.y - p1.y
-        val chord = hypot(dx, dy)
-        if (chord < 1e-6 || abs(bulge) < 1e-5) return DxfEntity.Line(p1, p2)
-        val theta = 4.0 * atan(abs(bulge))
-        val radius = chord / (2.0 * sin(theta / 2.0))
-        val s = (1.0 - bulge * bulge) / (2.0 * bulge)
-        val cx = (p1.x + p2.x) * 0.5 - dy * s * 0.5
-        val cy = (p1.y + p2.y) * 0.5 + dx * s * 0.5
-        val a1 = Math.toDegrees(atan2(p1.y - cy, p1.x - cx)).let { if (it < 0) it + 360.0 else it }
-        val a2 = Math.toDegrees(atan2(p2.y - cy, p2.x - cx)).let { if (it < 0) it + 360.0 else it }
-        return if (bulge >= 0.0) {
-            DxfEntity.Arc(Point2D(cx, cy), radius, a1, a2, false, p1, p2, isClockwise = false)
-        } else {
-            DxfEntity.Arc(Point2D(cx, cy), radius, a2, a1, false, p1, p2, isClockwise = true)
+
+    // === БЛОК 4: АППРОКСИМАЦИЯ ДУГ SVG (ELLIPTICAL ARC) И РАСПАКОВКА CORELDRAW .CDR ===
+    private fun emitSvgArc(
+        x1: Double, y1: Double, x2: Double, y2: Double,
+        rxIn: Double, ryIn: Double, xRotDeg: Double,
+        largeArc: Boolean, sweepFlag: Boolean,
+        toPt: (Double, Double) -> Point2D,
+        out: MutableList<DxfEntity>
+    ) {
+        if (hypot(x2 - x1, y2 - y1) < 1e-5) return
+        if (rxIn < 1e-5 || ryIn < 1e-5) {
+            out.add(DxfEntity.Line(toPt(x1, y1), toPt(x2, y2)))
+            return
+        }
+        val phi = Math.toRadians(xRotDeg % 360.0)
+        val cosP = cos(phi); val sinP = sin(phi)
+        val dx2 = (x1 - x2) / 2.0; val dy2 = (y1 - y2) / 2.0
+        val x1p = cosP * dx2 + sinP * dy2
+        val y1p = -sinP * dx2 + cosP * dy2
+
+        var rx = rxIn; var ry = ryIn
+        val lambda = (x1p * x1p) / (rx * rx) + (y1p * y1p) / (ry * ry)
+        if (lambda > 1.0) {
+            val s = sqrt(lambda)
+            rx *= s; ry *= s
+        }
+
+        val num = (rx * rx * ry * ry - rx * rx * y1p * y1p - ry * ry * x1p * x1p).coerceAtLeast(0.0)
+        val den = (rx * rx * y1p * y1p + ry * ry * x1p * x1p).coerceAtLeast(1e-12)
+        val sign = if (largeArc == sweepFlag) -1.0 else 1.0
+        val coef = sign * sqrt(num / den)
+        val cxp = coef * (rx * y1p / ry)
+        val cyp = coef * (-ry * x1p / rx)
+
+        val cx = cosP * cxp - sinP * cyp + (x1 + x2) / 2.0
+        val cy = sinP * cxp + cosP * cyp + (y1 + y2) / 2.0
+
+        fun vecAngle(ux: Double, uy: Double, vx: Double, vy: Double): Double {
+            val dot = ux * vx + uy * vy
+            val len = (hypot(ux, uy) * hypot(vx, vy)).coerceAtLeast(1e-12)
+            val ang = acos((dot / len).coerceIn(-1.0, 1.0))
+            return if (ux * vy - uy * vx < 0.0) -ang else ang
+        }
+
+        val theta1 = vecAngle(1.0, 0.0, (x1p - cxp) / rx, (y1p - cyp) / ry)
+        var dTheta = vecAngle((x1p - cxp) / rx, (y1p - cyp) / ry, (-x1p - cxp) / rx, (-y1p - cyp) / ry)
+        if (!sweepFlag && dTheta > 0.0) dTheta -= 2.0 * Math.PI
+        if (sweepFlag && dTheta < 0.0) dTheta += 2.0 * Math.PI
+
+        val steps = maxOf(8, (abs(dTheta) / (Math.PI / 12.0)).ceilToIntCompat())
+        var prev = toPt(x1, y1)
+        for (st in 1..steps) {
+            val t = theta1 + dTheta * st / steps
+            val ex = cx + rx * cosP * cos(t) - ry * sinP * sin(t)
+            val ey = cy + rx * sinP * cos(t) + ry * cosP * sin(t)
+            val cur = toPt(ex, ey)
+            if (hypot(cur.x - prev.x, cur.y - prev.y) > 0.02) out.add(DxfEntity.Line(prev, cur))
+            prev = cur
         }
     }
 
-    private fun buildPart(name: String, contours: List<DxfContour>, quantity: Int): DxfPart? {
-        if (contours.isEmpty()) return null
-        var minX = Double.POSITIVE_INFINITY; var minY = Double.POSITIVE_INFINITY
-        var maxX = Double.NEGATIVE_INFINITY; var maxY = Double.NEGATIVE_INFINITY
-        contours.forEach { c ->
-            c.entities.forEach { e ->
-                when (e) {
-                    is DxfEntity.Line -> {
-                        minX = minOf(minX, e.start.x, e.end.x); minY = minOf(minY, e.start.y, e.end.y)
-                        maxX = maxOf(maxX, e.start.x, e.end.x); maxY = maxOf(maxY, e.start.y, e.end.y)
+    private fun Double.ceilToIntCompat(): Int = ceil(this).toInt()
+
+    private fun parseCdr(bytes: ByteArray, fileName: String, quantity: Int): List<DxfPart> {
+        if (bytes.size >= 4 && bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte()) {
+            try {
+                ZipInputStream(ByteArrayInputStream(bytes)).use { zis ->
+                    var entry = zis.nextEntry
+                    while (entry != null) {
+                        val eName = entry.name.lowercase()
+                        val data = zis.readBytes()
+                        if (eName.endsWith(".svg")) {
+                            val parts = parseSvg(data.toString(StandardCharsets.UTF_8), fileName, quantity)
+                            if (parts.isNotEmpty()) return parts
+                        }
+                        if (eName.endsWith(".dxf")) {
+                            val parts = DxfParser.parseAll(ByteArrayInputStream(data), fileName, quantity)
+                            if (parts.isNotEmpty()) return parts
+                        }
+                        if (eName.endsWith(".cdr") || eName.contains("riffdata")) {
+                            val parts = parseRiffCdrBinary(data, fileName, quantity)
+                            if (parts.isNotEmpty()) return parts
+                        }
+                        entry = zis.nextEntry
                     }
-                    is DxfEntity.Arc -> {
-                        if (e.isFullCircle) {
-                            minX = minOf(minX, e.center.x - e.radius); maxX = maxOf(maxX, e.center.x + e.radius)
-                            minY = minOf(minY, e.center.y - e.radius); maxY = maxOf(maxY, e.center.y + e.radius)
-                        } else {
-                            minX = minOf(minX, e.start.x, e.end.x); minY = minOf(minY, e.start.y, e.end.y)
-                            maxX = maxOf(maxX, e.start.x, e.end.x); maxY = maxOf(maxY, e.start.y, e.end.y)
+                }
+            } catch (_: Exception) {}
+        }
+        return parseRiffCdrBinary(bytes, fileName, quantity)
+    }
+
+    private fun parseRiffCdrBinary(data: ByteArray, fileName: String, quantity: Int): List<DxfPart> {
+        val cutEntities = mutableListOf<DxfEntity>()
+        val buf = ByteBuffer.wrap(data).order(ByteOrder.LITTLE_ENDIAN)
+        var pos = 0
+        while (pos + 12 < data.size) {
+            if (data[pos] == 'c'.code.toByte() && data[pos + 1] == 'u'.code.toByte() &&
+                data[pos + 2] == 'r'.code.toByte() && data[pos + 3] == 'v'.code.toByte()
+            ) {
+                val chunkSize = buf.getInt(pos + 4)
+                val bodyStart = pos + 8
+                val bodyEnd = minOf(data.size, bodyStart + chunkSize.coerceAtLeast(0))
+                if (chunkSize in 20..200000 && bodyEnd <= data.size) {
+                    val count = buf.getShort(bodyStart).toInt() and 0xFFFF
+                    val ptsOffset = bodyStart + 4
+                    if (count in 3..2000 && ptsOffset + count * 16 <= bodyEnd) {
+                        val pts = mutableListOf<Point2D>()
+                        var valid = true
+                        for (k in 0 until count) {
+                            val rawX = buf.getDouble(ptsOffset + k * 16)
+                            val rawY = buf.getDouble(ptsOffset + k * 16 + 8)
+                            if (!rawX.isFinite() || !rawY.isFinite() || abs(rawX) > 1e8 || abs(rawY) > 1e8) {
+                                valid = false; break
+                            }
+                            pts.add(Point2D(rawX / 10000.0, rawY / 10000.0))
+                        }
+                        if (valid && pts.size >= 3) {
+                            val spanX = pts.maxOf { it.x } - pts.minOf { it.x }
+                            val spanY = pts.maxOf { it.y } - pts.minOf { it.y }
+                            if (spanX in 1.0..4000.0 && spanY in 1.0..4000.0) {
+                                for (k in 0 until pts.size - 1) {
+                                    if (hypot(pts[k + 1].x - pts[k].x, pts[k + 1].y - pts[k].y) > 0.02) {
+                                        cutEntities.add(DxfEntity.Line(pts[k], pts[k + 1]))
+                                    }
+                                }
+                                if (hypot(pts.first().x - pts.last().x, pts.first().y - pts.last().y) < 1.0) {
+                                    cutEntities.add(DxfEntity.Line(pts.last(), pts.first()))
+                                }
+                            }
                         }
                     }
                 }
+                pos += 8 + maxOf(2, (chunkSize + 1) and -2)
+            } else {
+                pos++
             }
         }
-        if (!minX.isFinite() || !minY.isFinite()) return null
-        val w = (maxX - minX).coerceAtLeast(0.5)
-        val h = (maxY - minY).coerceAtLeast(0.5)
-
-        val shifted = contours.map { c ->
-            val ents = c.entities.map { e ->
-                when (e) {
-                    is DxfEntity.Line -> DxfEntity.Line(
-                        Point2D(e.start.x - minX, e.start.y - minY),
-                        Point2D(e.end.x - minX, e.end.y - minY)
-                    )
-                    is DxfEntity.Arc -> e.copy(
-                        center = Point2D(e.center.x - minX, e.center.y - minY),
-                        start = Point2D(e.start.x - minX, e.start.y - minY),
-                        end = Point2D(e.end.x - minX, e.end.y - minY)
-                    )
-                }
-            }
-            c.copy(entities = ents)
-        }
-
-        val withHoles = shifted.mapIndexed { idx, c ->
-            if (c.isEngraving) return@mapIndexed c
-            var cMinX = Double.POSITIVE_INFINITY; var cMinY = Double.POSITIVE_INFINITY
-            var cMaxX = Double.NEGATIVE_INFINITY; var cMaxY = Double.NEGATIVE_INFINITY
-            c.entities.forEach { e ->
-                if (e is DxfEntity.Arc && e.isFullCircle) {
-                    cMinX = minOf(cMinX, e.center.x - e.radius); cMaxX = maxOf(cMaxX, e.center.x + e.radius)
-                    cMinY = minOf(cMinY, e.center.y - e.radius); cMaxY = maxOf(cMaxY, e.center.y + e.radius)
-                } else {
-                    cMinX = minOf(cMinX, e.start.x, e.end.x); cMaxX = maxOf(cMaxX, e.start.x, e.end.x)
-                    cMinY = minOf(cMinY, e.start.y, e.end.y); cMaxY = maxOf(cMaxY, e.start.y, e.end.y)
-                }
-            }
-            val cArea = (cMaxX - cMinX) * (cMaxY - cMinY)
-            var isInsideAnother = false
-            shifted.forEachIndexed { oIdx, other ->
-                if (oIdx != idx && !other.isEngraving) {
-                    var oMinX = Double.POSITIVE_INFINITY; var oMinY = Double.POSITIVE_INFINITY
-                    var oMaxX = Double.NEGATIVE_INFINITY; var oMaxY = Double.NEGATIVE_INFINITY
-                    other.entities.forEach { e ->
-                        if (e is DxfEntity.Arc && e.isFullCircle) {
-                            oMinX = minOf(oMinX, e.center.x - e.radius); oMaxX = maxOf(oMaxX, e.center.x + e.radius)
-                            oMinY = minOf(oMinY, e.center.y - e.radius); oMaxY = maxOf(oMaxY, e.center.y + e.radius)
-                        } else {
-                            oMinX = minOf(oMinX, e.start.x, e.end.x); oMaxX = maxOf(oMaxX, e.start.x, e.end.x)
-                            oMinY = minOf(oMinY, e.start.y, e.end.y); oMaxY = maxOf(oMaxY, e.start.y, e.end.y)
-                        }
-                    }
-                    val oArea = (oMaxX - oMinX) * (oMaxY - oMinY)
-                    if (oArea > cArea * 1.05 && cMinX >= oMinX - 0.1 && cMaxX <= oMaxX + 0.1 && cMinY >= oMinY - 0.1 && cMaxY <= oMaxY + 0.1) {
-                        isInsideAnother = true
-                    }
-                }
-            }
-            c.copy(isHole = isInsideAnother)
-        }
-
-        return DxfPart(name = name, contours = withHoles, width = w, height = h, quantity = quantity)
+        if (cutEntities.size < 3) return emptyList()
+        return DxfParser.buildPartsFromEntities(cutEntities, emptyList(), fileName, quantity)
     }
     // === END БЛОК 4 ===
-}
+
+
 
 
     // === БЛОК 5: LZ77-ДЕКОМПРЕССОР СТРАНИЦ AUTOCAD .DWG (AC1018 - AC1032) ===
