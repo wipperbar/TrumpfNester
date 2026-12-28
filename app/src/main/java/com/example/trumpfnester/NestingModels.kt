@@ -1,5 +1,7 @@
 package com.example.trumpfnester
 
+package com.example.trumpfnester
+
 // === БЛОК 1: ГЕОМЕТРИЧЕСКИЕ ПРИМИТИВЫ, МОДЕЛИ ДЕТАЛЕЙ И ПЕРЕЧИСЛЕНИЯ РЕЖИМОВ ===
 data class Point2D(val x: Double, val y: Double)
 
@@ -19,7 +21,8 @@ sealed class DxfEntity {
         val endAngleDeg: Double,
         val isFullCircle: Boolean = false,
         override val start: Point2D,
-        override val end: Point2D
+        override val end: Point2D,
+        val isClockwise: Boolean = false
     ) : DxfEntity()
 }
 
@@ -52,7 +55,6 @@ data class NestResult(
     val placedCount: Int,
     val unplacedCount: Int
 )
-
 enum class MetalType(
     val displayName: String,
     val materialCode: String,
