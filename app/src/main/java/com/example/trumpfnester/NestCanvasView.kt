@@ -47,7 +47,7 @@ fun getPartBoundsMm(placed: PlacedPart): DoubleArray {
 
     fun addPt(lx: Double, ly: Double) {
         val sx = lx * mx
-        val sy = ly * my
+        val sy = (placed.part.height - ly) * my
         val wx = placed.x + (sx * cosA - sy * sinA)
         val wy = placed.y + (sx * sinA + sy * cosA)
         if (wx < minX) minX = wx
@@ -92,6 +92,7 @@ fun getPartBoundsMm(placed: PlacedPart): DoubleArray {
     return doubleArrayOf(minX, minY, maxX, maxY)
 }
 // === END БЛОК 1 ===
+
 
 
 // === БЛОК 2: ПАНЕЛЬ УПРАВЛЕНИЯ ВЫДЕЛЕННОЙ ДЕТАЛЬЮ (КООРДИНАТЫ, ПОВОРОТ, ЗЕРКАЛО, ОЧЕРЕДЬ) ===
@@ -234,7 +235,8 @@ private fun worldToLocalPt(placed: PlacedPart, wx: Double, wy: Double): Point2D 
     val rx = dx * cos(rad) - dy * sin(rad)
     val ry = dx * sin(rad) + dy * cos(rad)
     val lx = if (placed.mirrorX) -rx else rx
-    val ly = if (placed.mirrorY) -ry else ry
+    val sy = if (placed.mirrorY) -ry else ry
+    val ly = placed.part.height - sy
     return Point2D(lx, ly)
 }
 
@@ -306,6 +308,7 @@ fun toggleHatchAtPoint(placed: PlacedPart, wx: Double, wy: Double, stepMm: Doubl
     return placed.copy(part = placed.part.copy(contours = placed.part.contours + hatchContour))
 }
 // === END БЛОК 4 ===
+
 
 
 // === БЛОК 5: ХОЛСТ ЛИСТА РАСКРОЯ И ЛОКАЛЬНОЕ СОСТОЯНИЕ ЖЕСТОВ ===
@@ -556,7 +559,9 @@ fun NestCanvasBox(
                                 }
                             }
                         } while (event.changes.any { it.pressed })
-                        // === БЛОК 7: ЗАВЕРШЕНИЕ ЖЕСТА (ОТПУСКАНИЕ ПАЛЬЦА, РАМКА И КЛИК ВЫДЕЛЕНИЯ) ===
+
+
+                                // === БЛОК 7: ЗАВЕРШЕНИЕ ЖЕСТА (ОТПУСКАНИЕ ПАЛЬЦА, РАМКА И КЛИК / ДВОЙНОЙ ТАП НА ДЕТАЛЬ) ===
                         if (moved && draggingIndices.isNotEmpty() && isDraggingOverlapping) {
                             val movingList = draggingIndices.mapNotNull { latestPlacedParts.getOrNull(it) }
                             val freeShift = NesterEngine.findNearestFreeSpot(
@@ -597,9 +602,24 @@ fun NestCanvasBox(
                         } else if (!moved && !isMultiTouch && !longPressTriggered) {
                             val nowMs = System.currentTimeMillis()
                             if (nowMs - lastTapTimeMs < 280L) {
-                                onZoomScaleChange(1f)
-                                onPanOffsetChange(Offset.Zero)
                                 lastTapTimeMs = 0L
+                                if (isFullScreenMode && hitIdx != -1) {
+                                    val b = getPartBoundsMm(latestPlacedParts[hitIdx])
+                                    val pwMm = (b[2] - b[0]).coerceAtLeast(5.0).toFloat()
+                                    val phMm = (b[3] - b[1]).coerceAtLeast(5.0).toFloat()
+                                    val targetZoom = minOf(
+                                        (size.width * 0.78f) / (pwMm * baseScale),
+                                        (size.height * 0.78f) / (phMm * baseScale)
+                                    ).coerceIn(1.2f, 25f)
+                                    val cxPx = (((b[0] + b[2]) * 0.5).toFloat()) * baseScale
+                                    val cyPx = (((b[1] + b[3]) * 0.5).toFloat()) * baseScale
+                                    onSelectedIndicesChange(setOf(hitIdx))
+                                    onZoomScaleChange(targetZoom)
+                                    onPanOffsetChange(Offset(size.width * 0.5f - cxPx * targetZoom, size.height * 0.5f - cyPx * targetZoom))
+                                } else {
+                                    onZoomScaleChange(1f)
+                                    onPanOffsetChange(Offset.Zero)
+                                }
                             } else {
                                 lastTapTimeMs = nowMs
                                 if (hitIdx != -1) {
@@ -631,8 +651,9 @@ fun NestCanvasBox(
                     }
                 }
         ) {
- // === END БЛОК 7 ===
-                   // === БЛОК 8: БЫСТРАЯ ОТРИСОВКА ЛИСТА, СЕТКИ И 300+ ДЕТАЛЕЙ ЧЕРЕЗ КЭШ PATH ===
+            // === END БЛОК 7 ===
+
+            // === БЛОК 8: БЫСТРАЯ ОТРИСОВКА ЛИСТА, СЕТКИ И 300+ ДЕТАЛЕЙ ЧЕРЕЗ КЭШ PATH ===
             val cachedSheetPaths = remember(placedParts, selectedIndices) {
                 val outerP = androidx.compose.ui.graphics.Path()
                 val holeP = androidx.compose.ui.graphics.Path()
@@ -647,7 +668,8 @@ fun NestCanvasBox(
                     val my = if (placed.mirrorY) -1.0 else 1.0
 
                     fun trMm(lx: Double, ly: Double): Offset {
-                        val sx = lx * mx; val sy = ly * my
+                        val sx = lx * mx
+                        val sy = (placed.part.height - ly) * my
                         return Offset(
                             (placed.x + (sx * cosA - sy * sinA)).toFloat(),
                             (placed.y + (sx * sinA + sy * cosA)).toFloat()
@@ -756,7 +778,8 @@ fun NestCanvasBox(
                     val my = if (placed.mirrorY) -1.0 else 1.0
 
                     fun transform(lx: Double, ly: Double): Offset {
-                        val sx = lx * mx; val sy = ly * my
+                        val sx = lx * mx
+                        val sy = (placed.part.height - ly) * my
                         val wx = placed.x + (sx * cosA - sy * sinA)
                         val wy = placed.y + (sx * sinA + sy * cosA)
                         return Offset((wx * scale).toFloat(), (wy * scale).toFloat())
@@ -791,7 +814,7 @@ fun NestCanvasBox(
                     placed.part.contours.forEach { contour ->
                         // === END БЛОК 8 ===
 
-
+                        
                         // === БЛОК 9: ОТРИСОВКА ВРЕЗОК, МИКРОПЕРЕМЫЧЕК, ТРАЕКТОРИИ РЕЗКИ И МАГНИТА ===
                         if (showLeadIns && !placed.isGridCut && !contour.isEngraving && contour.entities.isNotEmpty()) {
                             val first = contour.entities.first()
