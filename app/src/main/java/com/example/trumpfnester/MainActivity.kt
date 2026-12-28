@@ -799,7 +799,94 @@ fun NesterScreen(
         ) {
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                 // === END БЛОК 6 ===
+                // === БЛОК 7: ВЕРХНЯЯ ШАПКА СТАНКА, МЕНЮ ВЫХОДА И НИЖНЯЯ НАВИГАЦИЯ ===
+                Scaffold(
+                    topBar = {
+                        Surface(color = Color(0xFF111827), tonalElevation = 4.dp) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .statusBarsPadding()
+                                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Surface(color = Color(0xFF10B981), shape = RoundedCornerShape(6.dp)) {
+                                    Text(
+                                        text = "YVS TLN",
+                                        color = Color(0xFF090D16),
+                                        fontWeight = FontWeight.ExtraBold,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp)
+                                    )
+                                }
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "TruLaser 3030",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                    Text(
+                                        text = String.format(Locale.US, "%s • %.1f мм • %s×%s", selectedMetal.isoGroup, selectedThickness, sheetW, sheetH),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = Color(0xFF94A3B8),
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
 
+                                FilledTonalButton(
+                                    onClick = { undoAction() },
+                                    enabled = undoStack.isNotEmpty(),
+                                    contentPadding = PaddingValues(horizontal = 6.dp),
+                                    modifier = Modifier.height(32.dp).defaultMinSize(minWidth = 34.dp)
+                                ) { Text("↶", maxLines = 1) }
+
+                                FilledTonalButton(
+                                    onClick = { redoAction() },
+                                    enabled = redoStack.isNotEmpty(),
+                                    contentPadding = PaddingValues(horizontal = 6.dp),
+                                    modifier = Modifier.height(32.dp).defaultMinSize(minWidth = 34.dp)
+                                ) { Text("↷", maxLines = 1) }
+
+                                Surface(
+                                    onClick = { scope.launch { drawerState.open() } },
+                                    shape = CircleShape,
+                                    color = Color(0xFF1E293B),
+                                    border = BorderStroke(1.dp, Color(0xFF38BDF8)),
+                                    modifier = Modifier.size(34.dp)
+                                ) {
+                                    Box(contentAlignment = Alignment.Center) {
+                                        Text("🔧", style = MaterialTheme.typography.bodySmall)
+                                    }
+                                }
+                                Box {
+                                    Surface(
+                                        onClick = { showHelpMenu = true },
+                                        shape = CircleShape,
+                                        color = Color(0xFF1E293B),
+                                        border = BorderStroke(1.dp, Color(0xFF334155)),
+                                        modifier = Modifier.size(34.dp)
+                                    ) {
+                                        Box(contentAlignment = Alignment.Center) {
+                                            Text("☰", style = MaterialTheme.typography.bodySmall, color = Color(0xFFF1F5F9))
+                                        }
+                                    }
+                                    DropdownMenu(expanded = showHelpMenu, onDismissRequest = { showHelpMenu = false }) {
+                                        DropdownMenuItem(text = { Text("О программе") }, onClick = { showHelpMenu = false; showAboutDialog = true })
+                                        DropdownMenuItem(text = { Text("Лицензия") }, onClick = { showHelpMenu = false; showLicenseDialog = true })
+                                        HorizontalDivider()
+                                        DropdownMenuItem(
+                                            text = { Text("Выйти из программы", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold) },
+                                            onClick = { showHelpMenu = false; (context as? ComponentActivity)?.finishAffinity() }
+                                        )
+                                    }
+                                }
+                            }
+                        }
+                    },
                     bottomBar = {
                         NavigationBar(containerColor = Color(0xFF111827), tonalElevation = 8.dp) {
                             val tabs = listOf(
@@ -870,6 +957,8 @@ fun NesterScreen(
                                 verticalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
                                 // === END БЛОК 7 ===
+
+
      
             // === БЛОК 8: ИМПОРТ ЧЕРТЕЖЕЙ, ПЛАШКА РЕЖИМА И БИБЛИОТЕКА ДЕТАЛЕЙ С ПРЕВЬЮ ===
                                 if (selectedTab == 0) {
