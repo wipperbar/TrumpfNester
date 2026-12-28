@@ -1,7 +1,5 @@
 package com.example.trumpfnester
 
-package com.example.trumpfnester
-
 // === БЛОК 1: ГЕОМЕТРИЧЕСКИЕ ПРИМИТИВЫ, МОДЕЛИ ДЕТАЛЕЙ И ПЕРЕЧИСЛЕНИЯ РЕЖИМОВ ===
 data class Point2D(val x: Double, val y: Double)
 
