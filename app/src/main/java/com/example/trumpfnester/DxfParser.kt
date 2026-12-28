@@ -257,159 +257,113 @@ object DxfParser {
         }
         return if (outPts.size >= 2) outPts else ctrlPts
     }
-    // === БЛОК 4: СЛОЖНЫЕ ПРИМИТИВЫ (POLYLINE, SPLINE NURBS, ELLIPSE, ВСТАВКИ INSERT) ===
-    private fun parseComplexEntity(
-        lines: List<String>,
-        startIdx: Int,
-        entityType: String,
-        cutOut: MutableList<Seg>,
-        engraveOut: MutableList<Seg>,
-        insertsOut: MutableList<PendingInsert>
-    ): Int {
-        var i = startIdx
-        when (entityType) {
-            "POLYLINE" -> {
-                var layer = "0"; var colorCode = 256; var closed = false
-                i += 2
-                while (i < lines.size && lines[i].trim() != "0") {
-                    val c = lines[i].trim(); val s = lines.getOrNull(i + 1)?.trim() ?: ""
-                    when (c) {
-                        "8" -> layer = s.uppercase()
-                        "62" -> colorCode = s.toIntOrNull() ?: 256
-                        "70" -> closed = ((s.toIntOrNull() ?: 0) and 1) == 1
-                    }
-                    i += 2
-                }
-                val verts = mutableListOf<Pair<Point2D, Double>>()
-                while (i < lines.size) {
-                    val c0 = lines[i].trim(); val v0 = lines.getOrNull(i + 1)?.trim() ?: ""
-                    if (c0 == "0" && v0 == "SEQEND") { i += 2; break }
-                    if (c0 == "0" && v0 == "VERTEX") {
-                        var vx = 0.0; var vy = 0.0; var vb = 0.0
-                        i += 2
-                        while (i < lines.size && lines[i].trim() != "0") {
-                            val c = lines[i].trim(); val s = lines.getOrNull(i + 1)?.trim() ?: ""
-                            when (c) {
-                                "10" -> vx = s.toDoubleOrNull() ?: 0.0
-                                "20" -> vy = s.toDoubleOrNull() ?: 0.0
-                                "42" -> vb = s.toDoubleOrNull() ?: 0.0
-                            }
-                            i += 2
-                        }
-                        verts.add(Point2D(vx, vy) to vb)
-                    } else i += 2
-                }
-                if (!isIgnoredLayer(layer) && verts.size >= 2) {
-                    val target = if (isEngravingEntity(layer, colorCode)) engraveOut else cutOut
-                    for (k in 0 until verts.size - 1) {
-                        if (hypot(verts[k + 1].first.x - verts[k].first.x, verts[k + 1].first.y - verts[k].first.y) > 0.02) {
-                            target.add(bulgeToSeg(verts[k].first, verts[k + 1].first, verts[k].second))
-                        }
-                    }
-                    if (closed && verts.size > 2 && hypot(verts.first().first.x - verts.last().first.x, verts.first().first.y - verts.last().first.y) > 0.02) {
-                        target.add(bulgeToSeg(verts.last().first, verts.first().first, verts.last().second))
-                    }
-                }
-            }
-            "SPLINE" -> {
-                val ctrlPts = mutableListOf<Point2D>()
-                val fitPts = mutableListOf<Point2D>()
-                val knots = mutableListOf<Double>()
-                val weights = mutableListOf<Double>()
-                var degree = 3
-                var cx = 0.0; var hasX = false; var fx = 0.0; var hasFx = false
-                var closed = false; var layer = "0"; var colorCode = 256
-                i += 2
-                while (i < lines.size && lines[i].trim() != "0") {
-                    val c = lines[i].trim(); val s = lines.getOrNull(i + 1)?.trim() ?: ""
-                    when (c) {
-                        "8" -> layer = s.uppercase()
-                        "62" -> colorCode = s.toIntOrNull() ?: 256
-                        "70" -> closed = ((s.toIntOrNull() ?: 0) and 1) == 1
-                        "71" -> degree = s.toIntOrNull() ?: 3
-                        "40" -> s.toDoubleOrNull()?.let { knots.add(it) }
-                        "41" -> s.toDoubleOrNull()?.let { weights.add(it) }
-                        "10" -> { cx = s.toDoubleOrNull() ?: 0.0; hasX = true }
-                        "20" -> if (hasX) { ctrlPts.add(Point2D(cx, s.toDoubleOrNull() ?: 0.0)); hasX = false }
-                        "11" -> { fx = s.toDoubleOrNull() ?: 0.0; hasFx = true }
-                        "21" -> if (hasFx) { fitPts.add(Point2D(fx, s.toDoubleOrNull() ?: 0.0)); hasFx = false }
-                    }
-                    i += 2
-                }
-                if (!isIgnoredLayer(layer)) {
-                    val target = if (isEngravingEntity(layer, colorCode)) engraveOut else cutOut
-                    val dense = if (ctrlPts.size >= 2) {
-                        evaluateNurbsSpline(ctrlPts, knots, weights, degree, closed)
-                    } else fitPts
 
-                    for (k in 0 until dense.size - 1) {
-                        if (hypot(dense[k + 1].x - dense[k].x, dense[k + 1].y - dense[k].y) > 0.02) {
-                            target.add(Seg(dense[k], dense[k + 1]))
-                        }
-                    }
-                    if (closed && dense.size >= 3 && hypot(dense.first().x - dense.last().x, dense.first().y - dense.last().y) > 0.02) {
-                        target.add(Seg(dense.last(), dense.first()))
-                    }
-                }
-            }
-            "ELLIPSE" -> {
-                var cx = 0.0; var cy = 0.0; var mx = 1.0; var my = 0.0; var ratio = 1.0
-                var pStart = 0.0; var pEnd = 2.0 * PI; var layer = "0"; var colorCode = 256
-                i += 2
-                while (i < lines.size && lines[i].trim() != "0") {
-                    val c = lines[i].trim(); val s = lines.getOrNull(i + 1)?.trim() ?: ""
-                    val v = s.toDoubleOrNull() ?: 0.0
-                    when (c) {
-                        "8" -> layer = s.uppercase()
-                        "62" -> colorCode = s.toIntOrNull() ?: 256
-                        "10" -> cx = v; "20" -> cy = v; "11" -> mx = v; "21" -> my = v
-                        "40" -> ratio = v; "41" -> pStart = v; "42" -> pEnd = v
-                    }
-                    i += 2
-                }
-                if (!isIgnoredLayer(layer)) {
-                    val target = if (isEngravingEntity(layer, colorCode)) engraveOut else cutOut
-                    val a = hypot(mx, my); val b = a * ratio; val rot = atan2(my, mx)
-                    var sweep = pEnd - pStart
-                    if (sweep <= 0.0) sweep += 2.0 * PI
-                    var prevPt: Point2D? = null
-                    for (sIdx in 0..48) {
-                        val t = pStart + sweep * sIdx / 48.0
-                        val lx = a * cos(t); val ly = b * sin(t)
-                        val curPt = Point2D(cx + lx * cos(rot) - ly * sin(rot), cy + lx * sin(rot) + ly * cos(rot))
-                        prevPt?.let { p ->
-                            if (hypot(curPt.x - p.x, curPt.y - p.y) > 0.02) target.add(Seg(p, curPt))
-                        }
-                        prevPt = curPt
-                    }
-                }
-            }
-            "INSERT" -> {
-                var blockName = ""; var insX = 0.0; var insY = 0.0
-                var scaleX = 1.0; var scaleY = 1.0; var rotDeg = 0.0; var layer = "0"
-                i += 2
-                while (i < lines.size && lines[i].trim() != "0") {
-                    val c = lines[i].trim(); val s = lines.getOrNull(i + 1)?.trim() ?: ""
-                    val v = s.toDoubleOrNull() ?: 0.0
-                    when (c) {
-                        "2" -> blockName = s
-                        "8" -> layer = s.uppercase()
-                        "10" -> insX = v; "20" -> insY = v
-                        "41" -> if (v != 0.0) scaleX = v
-                        "42" -> if (v != 0.0) scaleY = v
-                        "50" -> rotDeg = v
-                    }
-                    i += 2
-                }
-                if (blockName.isNotEmpty() && !isIgnoredLayer(layer)) {
-                    insertsOut.add(PendingInsert(blockName, insX, insY, scaleX, scaleY, rotDeg))
-                }
-            }
-            else -> i += 2
+        // === БЛОК 4: ГЕОМЕТРИЧЕСКИЕ УТИЛИТЫ (BULGE В ДУГУ И ПОСТРОЕНИЕ ЧАСТИ) ===
+    private fun bulgeToArc(p1: Point2D, p2: Point2D, bulge: Double): DxfEntity {
+        val dx = p2.x - p1.x; val dy = p2.y - p1.y
+        val chord = hypot(dx, dy)
+        if (chord < 1e-6 || abs(bulge) < 1e-5) return DxfEntity.Line(p1, p2)
+        val theta = 4.0 * atan(abs(bulge))
+        val radius = chord / (2.0 * sin(theta / 2.0))
+        val s = (1.0 - bulge * bulge) / (2.0 * bulge)
+        val cx = (p1.x + p2.x) * 0.5 - dy * s * 0.5
+        val cy = (p1.y + p2.y) * 0.5 + dx * s * 0.5
+        val a1 = Math.toDegrees(atan2(p1.y - cy, p1.x - cx)).let { if (it < 0) it + 360.0 else it }
+        val a2 = Math.toDegrees(atan2(p2.y - cy, p2.x - cx)).let { if (it < 0) it + 360.0 else it }
+        return if (bulge >= 0.0) {
+            DxfEntity.Arc(Point2D(cx, cy), radius, a1, a2, false, p1, p2, isClockwise = false)
+        } else {
+            DxfEntity.Arc(Point2D(cx, cy), radius, a2, a1, false, p1, p2, isClockwise = true)
         }
-        return i
     }
 
+    private fun buildPart(name: String, contours: List<DxfContour>, quantity: Int): DxfPart? {
+        if (contours.isEmpty()) return null
+        var minX = Double.POSITIVE_INFINITY; var minY = Double.POSITIVE_INFINITY
+        var maxX = Double.NEGATIVE_INFINITY; var maxY = Double.NEGATIVE_INFINITY
+        contours.forEach { c ->
+            c.entities.forEach { e ->
+                when (e) {
+                    is DxfEntity.Line -> {
+                        minX = minOf(minX, e.start.x, e.end.x); minY = minOf(minY, e.start.y, e.end.y)
+                        maxX = maxOf(maxX, e.start.x, e.end.x); maxY = maxOf(maxY, e.start.y, e.end.y)
+                    }
+                    is DxfEntity.Arc -> {
+                        if (e.isFullCircle) {
+                            minX = minOf(minX, e.center.x - e.radius); maxX = maxOf(maxX, e.center.x + e.radius)
+                            minY = minOf(minY, e.center.y - e.radius); maxY = maxOf(maxY, e.center.y + e.radius)
+                        } else {
+                            minX = minOf(minX, e.start.x, e.end.x); minY = minOf(minY, e.start.y, e.end.y)
+                            maxX = maxOf(maxX, e.start.x, e.end.x); maxY = maxOf(maxY, e.start.y, e.end.y)
+                        }
+                    }
+                }
+            }
+        }
+        if (!minX.isFinite() || !minY.isFinite()) return null
+        val w = (maxX - minX).coerceAtLeast(0.5)
+        val h = (maxY - minY).coerceAtLeast(0.5)
+
+        val shifted = contours.map { c ->
+            val ents = c.entities.map { e ->
+                when (e) {
+                    is DxfEntity.Line -> DxfEntity.Line(
+                        Point2D(e.start.x - minX, e.start.y - minY),
+                        Point2D(e.end.x - minX, e.end.y - minY)
+                    )
+                    is DxfEntity.Arc -> e.copy(
+                        center = Point2D(e.center.x - minX, e.center.y - minY),
+                        start = Point2D(e.start.x - minX, e.start.y - minY),
+                        end = Point2D(e.end.x - minX, e.end.y - minY)
+                    )
+                }
+            }
+            c.copy(entities = ents)
+        }
+
+        val withHoles = shifted.mapIndexed { idx, c ->
+            if (c.isEngraving) return@mapIndexed c
+            var cMinX = Double.POSITIVE_INFINITY; var cMinY = Double.POSITIVE_INFINITY
+            var cMaxX = Double.NEGATIVE_INFINITY; var cMaxY = Double.NEGATIVE_INFINITY
+            c.entities.forEach { e ->
+                if (e is DxfEntity.Arc && e.isFullCircle) {
+                    cMinX = minOf(cMinX, e.center.x - e.radius); cMaxX = maxOf(cMaxX, e.center.x + e.radius)
+                    cMinY = minOf(cMinY, e.center.y - e.radius); cMaxY = maxOf(cMaxY, e.center.y + e.radius)
+                } else {
+                    cMinX = minOf(cMinX, e.start.x, e.end.x); cMaxX = maxOf(cMaxX, e.start.x, e.end.x)
+                    cMinY = minOf(cMinY, e.start.y, e.end.y); cMaxY = maxOf(cMaxY, e.start.y, e.end.y)
+                }
+            }
+            val cArea = (cMaxX - cMinX) * (cMaxY - cMinY)
+            var isInsideAnother = false
+            shifted.forEachIndexed { oIdx, other ->
+                if (oIdx != idx && !other.isEngraving) {
+                    var oMinX = Double.POSITIVE_INFINITY; var oMinY = Double.POSITIVE_INFINITY
+                    var oMaxX = Double.NEGATIVE_INFINITY; var oMaxY = Double.NEGATIVE_INFINITY
+                    other.entities.forEach { e ->
+                        if (e is DxfEntity.Arc && e.isFullCircle) {
+                            oMinX = minOf(oMinX, e.center.x - e.radius); oMaxX = maxOf(oMaxX, e.center.x + e.radius)
+                            oMinY = minOf(oMinY, e.center.y - e.radius); oMaxY = maxOf(oMaxY, e.center.y + e.radius)
+                        } else {
+                            oMinX = minOf(oMinX, e.start.x, e.end.x); oMaxX = maxOf(oMaxX, e.start.x, e.end.x)
+                            oMinY = minOf(oMinY, e.start.y, e.end.y); oMaxY = maxOf(oMaxY, e.start.y, e.end.y)
+                        }
+                    }
+                    val oArea = (oMaxX - oMinX) * (oMaxY - oMinY)
+                    if (oArea > cArea * 1.05 && cMinX >= oMinX - 0.1 && cMaxX <= oMaxX + 0.1 && cMinY >= oMinY - 0.1 && cMaxY <= oMaxY + 0.1) {
+                        isInsideAnother = true
+                    }
+                }
+            }
+            c.copy(isHole = isInsideAnother)
+        }
+
+        return DxfPart(name = name, contours = withHoles, width = w, height = h, quantity = quantity)
+    }
+    // === END БЛОК 4 ===
+}
+
+    
     // === БЛОК 5: ГЛАВНЫЙ ПАРСЕР ФАЙЛА DXF С ТОЧНЫМ ЗЕРКАЛИРОВАНИЕМ ДУГ В INSERT ===
     private fun isSystemOrDimBlock(name: String): Boolean {
         val up = name.uppercase()
