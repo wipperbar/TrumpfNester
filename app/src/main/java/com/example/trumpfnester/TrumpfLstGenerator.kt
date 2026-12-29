@@ -8,6 +8,22 @@ import kotlin.math.*
 // === БЛОК 1: ГЕНЕРАЦИЯ ЗАГОЛОВКА .LST, ПАРАМЕТРОВ ЛИСТА И ТАБЛИЦЫ ДЕТАЛЕЙ ===
 object TrumpfLstGenerator {
 
+    private data class PartTemplateKey(
+        val name: String,
+        val rotHundredths: Int,
+        val mirrorX: Boolean,
+        val mirrorY: Boolean,
+        val isGrid: Boolean
+    )
+
+    private fun makeTemplateKey(p: PlacedPart): PartTemplateKey = PartTemplateKey(
+        name = p.part.name,
+        rotHundredths = (p.rotationAngle * 100.0).roundToInt(),
+        mirrorX = p.mirrorX,
+        mirrorY = p.mirrorY,
+        isGrid = p.isGridCut
+    )
+
     fun generateLst(
         programName: String,
         config: SheetConfig,
@@ -19,8 +35,7 @@ object TrumpfLstGenerator {
         fun f3(v: Double) = String.format(Locale.US, "%.3f", v)
 
         val dateStr = SimpleDateFormat("dd.MM.yyyy", Locale.US).format(Date())
-        val timeStr = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
-        val cleanMainName = programName.replace(Regex("[^A-Za-z0-9_]"), "_").trim('_').take(20).ifEmpty { "TRUMPF3030" }
+        val cleanMainName = programName.replace(Regex("[^A-Za-z0-9_]"), "_").trim('_').take(24).ifEmpty { "TRUMPF3030" }
         val techTable = config.getTrumpfTechTable()
         val stats = CuttingCalculator.calculate(config, placedParts)
         val estMin = stats.estimatedMinutes.coerceAtLeast(0.01)
@@ -29,14 +44,14 @@ object TrumpfLstGenerator {
         val matGrade = "${config.metalType.materialCode}-$thickTenths"
         val sheetHdrThick = config.getSheetHeaderThickness()
 
-        val realPlaced = placedParts.filter { !it.isGridCut }
-        val gridPlaced = placedParts.filter { it.isGridCut }
+        val orderedParts = NesterEngine.sortPartsForCutting(placedParts, config)
+        val realPlaced = orderedParts.filter { !it.isGridCut }
 
-        val uniqueParts = realPlaced.map { it.part }.distinctBy { it.name }
-        val partIndexMap = uniqueParts.mapIndexed { idx, p -> p.name to (101 + idx) }.toMap()
-        val subProgNameMap = uniqueParts.mapIndexed { idx, p ->
-            val shortP = p.name.replace(Regex("[^A-Za-z0-9_]"), "").take(14).ifEmpty { "PART" }
-            p.name to "SP${idx + 1}$shortP"
+        val uniqueKeys = orderedParts.map { makeTemplateKey(it) }.distinct()
+        val subprogramMap = uniqueKeys.mapIndexed { idx, key ->
+            val shortP = key.name.replace(Regex("[^A-Za-z0-9_]"), "").take(14).ifEmpty { "PART" }
+            val subName = if (key.isGrid) "GRID_${idx + 1}" else "SP${idx + 1}$shortP"
+            key to (subName to (101 + idx))
         }.toMap()
 
         sb.appendLine("BD")
@@ -127,6 +142,29 @@ object TrumpfLstGenerator {
         sb.appendLine("ENDE_MACHINE_LOAD_DATA")
         sb.appendLine("C")
 
+        val mjActive = if (config.useMicrojoints) 1 else 0
+        val mjSize = f2(config.microjointWidthMm)
+        sb.appendLine("BEGIN_MICROJOINT")
+        sb.appendLine("C")
+        sb.appendLine("ZA,MM,11")
+        sb.appendLine("MM,AT,1,  10,1,1,,'DataSetName'                           ,,'',T")
+        sb.appendLine("MM,AT,1, 100,1,1,,'MicroJointProgramActive'               ,,'Bool',Z")
+        sb.appendLine("MM,AT,1, 110,1,1,,'AutomaticMicrojointActive'             ,,'Bool',Z")
+        sb.appendLine("MM,AT,1, 120,1,1,,'MicroJointSizeSmallContour'            ,,'mm',Z")
+        sb.appendLine("MM,AT,1, 130,1,1,,'MicroJointSizeMediumContour'           ,,'mm',Z")
+        sb.appendLine("MM,AT,1, 140,1,1,,'MicroJointSizeLargeContour'            ,,'mm',Z")
+        sb.appendLine("MM,AT,1, 150,1,1,,'AutomaticMicrojointMinimumContourExtensionInX',,'mm',Z")
+        sb.appendLine("MM,AT,1, 160,1,1,,'AutomaticMicrojointMaximumContourExtensionInX',,'mm',Z")
+        sb.appendLine("MM,AT,1, 170,1,1,,'AutomaticMicrojointMinimumContourExtensionInY',,'mm',Z")
+        sb.appendLine("MM,AT,1, 180,1,1,,'AutomaticMicrojointMaximumContourExtensionInY',,'mm',Z")
+        sb.appendLine("MM,AT,1, 190,1,1,,'PiercingTypeAfterMicrojoint'           ,,'',Z")
+        sb.appendLine("C")
+        sb.appendLine("ZA,DA,1")
+        sb.appendLine("DA,'MIJO-1',$mjActive,0,$mjSize,$mjSize,$mjSize,-1,-1,-1,-1,11")
+        sb.appendLine("C")
+        sb.appendLine("ENDE_MICROJOINT")
+        sb.appendLine("C")
+
         sb.appendLine("BEGIN_LTT_CALLS")
         sb.appendLine("C")
         sb.appendLine("ZA,MM,1")
@@ -137,6 +175,37 @@ object TrumpfLstGenerator {
         sb.appendLine("C")
         sb.appendLine("ENDE_LTT_CALLS")
         sb.appendLine("C")
+
+        val realUniqueKeys = realPlaced.map { makeTemplateKey(it) }.distinct()
+        sb.appendLine("BEGIN_PARTS_IN_PROGRAM")
+        sb.appendLine("C")
+        sb.appendLine("ZA,MM,8")
+        sb.appendLine("MM,AT,1,  10,1,1,,'Hauptprogrammname'                     ,,'',T")
+        sb.appendLine("MM,AT,1,  30,1,1,,'Part ID number'                        ,,'',Z")
+        sb.appendLine("MM,AT,1,  50,1,1,,'Geometriedateiname'                    ,,'',T")
+        sb.appendLine("MM,AT,1,  60,1,1,,'Anzahl'                                ,,'',Z")
+        sb.appendLine("MM,AT,1,  70,1,1,,'Geometriedateiname (einfache Anzeige)' ,,'',T")
+        sb.appendLine("MM,AT,1,  80,1,1,,'Bearbeitungszeit'                      ,,'min',Z")
+        sb.appendLine("MM,AT,1, 130,1,1,,'Abmessung X'                           ,,'mm',Z")
+        sb.appendLine("MM,AT,1, 140,1,1,,'Abmessung Y'                           ,,'mm',Z")
+        sb.appendLine("C")
+        sb.appendLine("ZA,DA,${realUniqueKeys.size}")
+        realUniqueKeys.forEach { key ->
+            val (subName, pId) = subprogramMap[key] ?: return@forEach
+            val sample = realPlaced.first { makeTemplateKey(it) == key }
+            val count = realPlaced.count { makeTemplateKey(it) == key }
+            sb.appendLine("DA,'$cleanMainName',$pId,'$subName',$count,'${sample.part.name}',${f2(estMin / realPlaced.size.coerceAtLeast(1))},${f2(sample.part.width)},${f2(sample.part.height)}")
+        }
+        sb.appendLine("C")
+        sb.appendLine("ENDE_PARTS_IN_PROGRAM")
+        sb.appendLine("C")
+
+        writeMainProgram(sb, cleanMainName, config, orderedParts, subprogramMap)
+        return sb.toString()
+    }
+    // === END БЛОК 1 ===
+
+
 
     // === БЛОК 2: ГЛАВНАЯ ПРОГРАММА (HP) С ОСТАНОВОМ M01 И ВСТРОЕННОЙ ТАБЛИЦЕЙ LTT ===
     private fun writeMainProgram(
