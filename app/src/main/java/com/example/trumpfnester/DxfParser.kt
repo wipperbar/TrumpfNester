@@ -655,7 +655,7 @@ object DxfParser {
     }
     // === END БЛОК 6 ===
 
-    // === БЛОК 7: СБОРКА ДЕТАЛЕЙ DxfPart С ТОЧНОЙ СШИВКОЙ МЕЛКИХ КОНТУРОВ ===
+    // === БЛОК 7: СБОРКА ДЕТАЛЕЙ DxfPart С ТОЧНОЙ СШИВКОЙ МЕЛКИХ КОНТУРОВ И ОТСЕЧЕНИЕМ НЕЗАМКНУТЫХ ХВОСТОВ ===
     private fun buildPartsFromSegs(
         cutSegs: List<Seg>,
         engraveSegs: List<Seg>,
@@ -743,10 +743,19 @@ object DxfParser {
         val openRemainder = strictChains.filter { !isChainClosed(it, 0.08) }.flatten()
         val looseChains = if (openRemainder.isNotEmpty()) chainSegs(openRemainder, 0.18) else emptyList()
 
-        val rawChains = (closedStrict + looseChains).map { closeIfNear(it, 0.20) }
+        val allMerged = (closedStrict + looseChains).map { closeIfNear(it, 0.20) }
+        val closedOnly = allMerged.filter { isChainClosed(it, 0.05) }
+        val rawChains = if (closedOnly.isNotEmpty()) closedOnly else allMerged
         if (rawChains.isEmpty()) return emptyList()
 
-        val chains = rawChains.map { chain -> chain.map { it.toEntity() } }
+        val chains = rawChains
+            .map { chain -> chain.map { it.toEntity() } }
+            .filter { ents ->
+                val bb = getBBox(ents)
+                bb.width >= 1.5 || bb.height >= 1.5
+            }
+        if (chains.isEmpty()) return emptyList()
+
         val engraveChains = chainSegs(engraveSegs, 0.05)
             .map { chain -> chain.map { it.toEntity() } }
             .map { it to getBBox(it) }
@@ -794,6 +803,7 @@ object DxfParser {
     }
     // === END БЛОК 7 ===
 }
+
 
 
 
