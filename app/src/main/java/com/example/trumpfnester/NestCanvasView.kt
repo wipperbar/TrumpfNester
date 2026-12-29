@@ -1029,7 +1029,7 @@ fun NestCanvasBox(
     }
 }
 
-// === БЛОК 11: ПАНЕЛЬ ИКОНОК С ПРОКРУТКОЙ (ГОРИЗОНТАЛЬНО В ПОРТРЕТЕ / ВЕРТИКАЛЬНО В АЛЬБОМЕ) ===
+// === БЛОК 11: ПАНЕЛЬ ИКОНОК С ПРОКРУТКОЙ (КНОПКА ЭКРАНА ПЕРВАЯ СЛЕВА + УВЕЛИЧЕННЫЙ В 3 РАЗА РАЗМЕР) ===
 @Composable
 private fun NestToolsStrip(
     isFullScreenMode: Boolean,
@@ -1061,6 +1061,7 @@ private fun NestToolsStrip(
     val idleBg = Color(0xFF1E293B)
     val isLandscape = androidx.compose.ui.platform.LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
     val verticalSidebar = isFullScreenMode || isLandscape
+
     @Composable
     fun ToolIconChip(
         id: String,
@@ -1077,21 +1078,21 @@ private fun NestToolsStrip(
                 expandedToolId = if (isExpanded) null else id
                 onClick()
             },
-            shape = androidx.compose.foundation.shape.RoundedCornerShape(8.dp),
+            shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
             color = bg,
-            border = androidx.compose.foundation.BorderStroke(1.dp, if (isActive) activeGreen else Color(0xFF334155))
+            border = androidx.compose.foundation.BorderStroke(1.5.dp, if (isActive) activeGreen else Color(0xFF334155))
         ) {
             Row(
-                modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp),
+                modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
-                Canvas(modifier = Modifier.size(15.dp)) { drawGlyph(fg) }
+                Canvas(modifier = Modifier.size(36.dp)) { drawGlyph(fg) }
                 androidx.compose.animation.AnimatedVisibility(visible = isExpanded) {
                     Text(
                         text = label,
                         color = fg,
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelLarge,
                         fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
                         maxLines = 1
                     )
@@ -1099,9 +1100,36 @@ private fun NestToolsStrip(
             }
         }
     }
-
     @Composable
     fun AllToolIcons() {
+        if (showExpandButton) {
+            ToolIconChip("screen", "На весь экран", false, onOpenFullScreen) { c ->
+                val sw = 3.2f
+                drawLine(c, Offset(4f, 4f), Offset(14f, 4f), strokeWidth = sw)
+                drawLine(c, Offset(4f, 4f), Offset(4f, 14f), strokeWidth = sw)
+                drawLine(c, Offset(size.width - 4f, 4f), Offset(size.width - 14f, 4f), strokeWidth = sw)
+                drawLine(c, Offset(size.width - 4f, 4f), Offset(size.width - 4f, 14f), strokeWidth = sw)
+                drawLine(c, Offset(4f, size.height - 4f), Offset(14f, size.height - 4f), strokeWidth = sw)
+                drawLine(c, Offset(4f, size.height - 4f), Offset(4f, size.height - 14f), strokeWidth = sw)
+                drawLine(c, Offset(size.width - 4f, size.height - 4f), Offset(size.width - 14f, size.height - 4f), strokeWidth = sw)
+                drawLine(c, Offset(size.width - 4f, size.height - 4f), Offset(size.width - 4f, size.height - 14f), strokeWidth = sw)
+            }
+        }
+        if (zoomScale > 1.05f) {
+            Surface(
+                onClick = onResetZoom,
+                shape = androidx.compose.foundation.shape.RoundedCornerShape(12.dp),
+                color = activeGreen
+            ) {
+                Text(
+                    text = "${(zoomScale * 100).roundToInt()}%",
+                    color = Color(0xFF090D16),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 16.dp)
+                )
+            }
+        }
         if (!showExpandButton) {
             ToolIconChip("move", "Двигать", movePartsMode, {
                 val next = !movePartsMode
@@ -1109,88 +1137,65 @@ private fun NestToolsStrip(
                 if (next) { onBoxSelectModeChange(false); onMultiSelectTapModeChange(false); onHatchTapModeChange(false); onContourEngraveModeChange(false) }
             }) { c ->
                 val cx = size.width * 0.5f; val cy = size.height * 0.5f
-                drawLine(c, Offset(2f, cy), Offset(size.width - 2f, cy), strokeWidth = 1.8f)
-                drawLine(c, Offset(cx, 2f), Offset(cx, size.height - 2f), strokeWidth = 1.8f)
+                drawLine(c, Offset(4f, cy), Offset(size.width - 4f, cy), strokeWidth = 3.2f)
+                drawLine(c, Offset(cx, 4f), Offset(cx, size.height - 4f), strokeWidth = 3.2f)
             }
         }
         ToolIconChip("path", "Траектория", showCutPath, { onShowCutPathChange(!showCutPath) }) { c ->
-            drawCircle(c, radius = 2.3f, center = Offset(3f, size.height - 3f))
-            drawCircle(c, radius = 2.3f, center = Offset(size.width - 3f, 3f))
-            drawLine(c, Offset(3f, size.height - 3f), Offset(size.width * 0.5f, size.height * 0.5f), strokeWidth = 1.8f)
-            drawLine(c, Offset(size.width * 0.5f, size.height * 0.5f), Offset(size.width - 3f, 3f), strokeWidth = 1.8f)
+            drawCircle(c, radius = 4.5f, center = Offset(6f, size.height - 6f))
+            drawCircle(c, radius = 4.5f, center = Offset(size.width - 6f, 6f))
+            drawLine(c, Offset(6f, size.height - 6f), Offset(size.width * 0.5f, size.height * 0.5f), strokeWidth = 3.2f)
+            drawLine(c, Offset(size.width * 0.5f, size.height * 0.5f), Offset(size.width - 6f, 6f), strokeWidth = 3.2f)
         }
         ToolIconChip("lead", "Врезка", showLeadIns, { onShowLeadInsChange(!showLeadIns) }) { c ->
-            drawCircle(c, radius = 4.8f, center = Offset(size.width * 0.65f, size.height * 0.5f), style = Stroke(1.8f))
-            drawLine(c, Offset(2f, size.height - 2f), Offset(size.width * 0.45f, size.height * 0.55f), strokeWidth = 2f)
+            drawCircle(c, radius = 10f, center = Offset(size.width * 0.65f, size.height * 0.5f), style = Stroke(3.2f))
+            drawLine(c, Offset(4f, size.height - 4f), Offset(size.width * 0.45f, size.height * 0.55f), strokeWidth = 3.4f)
         }
         ToolIconChip("hatch", "Штрих", hatchTapMode, {
             val next = !hatchTapMode
             onHatchTapModeChange(next)
             if (next) { onBoxSelectModeChange(false); onMultiSelectTapModeChange(false); onContourEngraveModeChange(false); onMovePartsModeChange(false) }
         }) { c ->
-            drawRect(c, style = Stroke(1.5f))
-            drawLine(c, Offset(2f, size.height * 0.5f), Offset(size.width * 0.5f, 2f), strokeWidth = 1.5f)
-            drawLine(c, Offset(2f, size.height - 2f), Offset(size.width - 2f, 2f), strokeWidth = 1.5f)
-            drawLine(c, Offset(size.width * 0.5f, size.height - 2f), Offset(size.width - 2f, size.height * 0.5f), strokeWidth = 1.5f)
+            drawRect(c, style = Stroke(2.8f))
+            drawLine(c, Offset(4f, size.height * 0.5f), Offset(size.width * 0.5f, 4f), strokeWidth = 2.8f)
+            drawLine(c, Offset(4f, size.height - 4f), Offset(size.width - 4f, 4f), strokeWidth = 2.8f)
+            drawLine(c, Offset(size.width * 0.5f, size.height - 4f), Offset(size.width - 4f, size.height * 0.5f), strokeWidth = 2.8f)
         }
         ToolIconChip("engrave", "Гравировка", contourEngraveMode, {
             val next = !contourEngraveMode
             onContourEngraveModeChange(next)
             if (next) { onBoxSelectModeChange(false); onMultiSelectTapModeChange(false); onHatchTapModeChange(false); onMovePartsModeChange(false) }
         }) { c ->
-            drawLine(c, Offset(size.width * 0.5f, 1f), Offset(size.width * 0.5f, size.height * 0.65f), strokeWidth = 2f)
-            drawLine(c, Offset(size.width * 0.3f, size.height * 0.45f), Offset(size.width * 0.5f, size.height * 0.68f), strokeWidth = 1.6f)
-            drawLine(c, Offset(size.width * 0.7f, size.height * 0.45f), Offset(size.width * 0.5f, size.height * 0.68f), strokeWidth = 1.6f)
-            drawLine(c, Offset(2f, size.height - 2f), Offset(size.width - 2f, size.height - 2f), strokeWidth = 1.8f)
+            drawLine(c, Offset(size.width * 0.5f, 3f), Offset(size.width * 0.5f, size.height * 0.65f), strokeWidth = 3.4f)
+            drawLine(c, Offset(size.width * 0.3f, size.height * 0.45f), Offset(size.width * 0.5f, size.height * 0.68f), strokeWidth = 3.0f)
+            drawLine(c, Offset(size.width * 0.7f, size.height * 0.45f), Offset(size.width * 0.5f, size.height * 0.68f), strokeWidth = 3.0f)
+            drawLine(c, Offset(4f, size.height - 4f), Offset(size.width - 4f, size.height - 4f), strokeWidth = 3.2f)
         }
         ToolIconChip("mj", "Перемычки", showMicrojointsOverlay, { onShowMicrojointsOverlayChange(!showMicrojointsOverlay) }) { c ->
-            drawLine(c, Offset(1f, size.height * 0.5f), Offset(size.width * 0.36f, size.height * 0.5f), strokeWidth = 2.2f)
-            drawLine(c, Offset(size.width * 0.64f, size.height * 0.5f), Offset(size.width - 1f, size.height * 0.5f), strokeWidth = 2.2f)
-            drawCircle(c, radius = 2f, center = Offset(size.width * 0.5f, size.height * 0.5f))
+            drawLine(c, Offset(3f, size.height * 0.5f), Offset(size.width * 0.36f, size.height * 0.5f), strokeWidth = 3.6f)
+            drawLine(c, Offset(size.width * 0.64f, size.height * 0.5f), Offset(size.width - 3f, size.height * 0.5f), strokeWidth = 3.6f)
+            drawCircle(c, radius = 4f, center = Offset(size.width * 0.5f, size.height * 0.5f))
         }
         ToolIconChip("box", "Рамка", boxSelectMode, {
             val next = !boxSelectMode
             onBoxSelectModeChange(next)
             if (next) { onMultiSelectTapModeChange(false); onHatchTapModeChange(false); onContourEngraveModeChange(false); onMovePartsModeChange(false) }
         }) { c ->
-            drawRect(c, topLeft = Offset(2f, 2f), size = Size(size.width - 4f, size.height - 4f), style = Stroke(width = 1.8f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 3f))))
+            drawRect(c, topLeft = Offset(4f, 4f), size = Size(size.width - 8f, size.height - 8f), style = Stroke(width = 3.2f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 6f))))
         }
         ToolIconChip("multi", "Мульти", multiSelectTapMode, {
             val next = !multiSelectTapMode
             onMultiSelectTapModeChange(next)
             if (next) { onBoxSelectModeChange(false); onHatchTapModeChange(false); onContourEngraveModeChange(false); onMovePartsModeChange(false) }
         }) { c ->
-            drawRect(c, topLeft = Offset(1.5f, 1.5f), size = Size(size.width * 0.58f, size.height * 0.58f), style = Stroke(1.6f))
-            drawRect(c, topLeft = Offset(size.width * 0.36f, size.height * 0.36f), size = Size(size.width * 0.58f, size.height * 0.58f), style = Stroke(1.6f))
+            drawRect(c, topLeft = Offset(3f, 3f), size = Size(size.width * 0.58f, size.height * 0.58f), style = Stroke(3.0f))
+            drawRect(c, topLeft = Offset(size.width * 0.36f, size.height * 0.36f), size = Size(size.width * 0.58f, size.height * 0.58f), style = Stroke(3.0f))
         }
         ToolIconChip("props", "Свойства", isPropsActive, onOpenProps) { c ->
-            val rows = listOf(3.5f, size.height * 0.5f, size.height - 3.5f)
+            val rows = listOf(7f, size.height * 0.5f, size.height - 7f)
             rows.forEach { ry ->
-                drawCircle(c, radius = 1.5f, center = Offset(2.5f, ry))
-                drawLine(c, Offset(6f, ry), Offset(size.width - 2f, ry), strokeWidth = 1.8f)
-            }
-        }
-        if (zoomScale > 1.05f) {
-            Surface(
-                onClick = onResetZoom,
-                shape = androidx.compose.foundation.shape.RoundedCornerShape(8.dp),
-                color = activeGreen
-            ) {
-                Text(
-                    text = "${(zoomScale * 100).roundToInt()}%",
-                    color = Color(0xFF090D16),
-                    style = MaterialTheme.typography.labelSmall,
-                    fontWeight = androidx.compose.ui.text.font.FontWeight.Bold,
-                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 5.dp)
-                )
-            }
-        }
-        if (showExpandButton) {
-            ToolIconChip("screen", "Экран", false, onOpenFullScreen) { c ->
-                drawLine(c, Offset(2f, 2f), Offset(6f, 2f), strokeWidth = 1.8f)
-                drawLine(c, Offset(2f, 2f), Offset(2f, 6f), strokeWidth = 1.8f)
-                drawLine(c, Offset(size.width - 2f, size.height - 2f), Offset(size.width - 6f, size.height - 2f), strokeWidth = 1.8f)
-                drawLine(c, Offset(size.width - 2f, size.height - 2f), Offset(size.width - 2f, size.height - 6f), strokeWidth = 1.8f)
+                drawCircle(c, radius = 3.2f, center = Offset(5f, ry))
+                drawLine(c, Offset(12f, ry), Offset(size.width - 4f, ry), strokeWidth = 3.2f)
             }
         }
     }
@@ -1201,8 +1206,8 @@ private fun NestToolsStrip(
                 .fillMaxHeight()
                 .background(Color(0xFF111827))
                 .verticalScroll(rememberScrollState())
-                .padding(horizontal = 4.dp, vertical = 4.dp),
-            verticalArrangement = Arrangement.spacedBy(3.dp),
+                .padding(horizontal = 6.dp, vertical = 6.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
             horizontalAlignment = Alignment.Start
         ) {
             AllToolIcons()
@@ -1213,11 +1218,12 @@ private fun NestToolsStrip(
                 .fillMaxWidth()
                 .background(Color(0xFF111827))
                 .horizontalScroll(rememberScrollState())
-                .padding(horizontal = 4.dp, vertical = 4.dp),
-            horizontalArrangement = Arrangement.spacedBy(3.dp),
+                .padding(horizontal = 6.dp, vertical = 8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
             AllToolIcons()
         }
     }
 }
+// === END БЛОК 11 ===
