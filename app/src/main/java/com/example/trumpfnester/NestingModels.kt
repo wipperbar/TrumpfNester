@@ -125,16 +125,18 @@ data class SheetConfig(
     val metalType: MetalType = MetalType.BLACK_STEEL,
     val edgeMargin: Double = 10.0,
     val partSpacing: Double = 5.0,
-    val kerfCorrection: Boolean = false,
+    val kerfCorrection: Boolean = true,
     val filmEvaporation: Boolean = false,
     val pierceMode: PierceMode = PierceMode.NORMAL,
     val sprintLineCut: Boolean = false,
+    val cornerCooling: Boolean = false,
+    val optionalStopFirstPart: Boolean = false,
     val outerLeadInLength: Double = 3.0,
     val holeLeadInLength: Double = 2.0,
     val arcLeadIn: Boolean = false,
     val transitionMode: TransitionMode = TransitionMode.LIFT_HEAD,
     val posLevel: Double = 40.0,
-    val useMicrojoints: Boolean = true,
+    val useMicrojoints: Boolean = false,
     val microjointWidthMm: Double = 0.40,
     val microjointPlacement: MicrojointPlacement = MicrojointPlacement.END_OF_CUT,
     val prePierceAll: Boolean = true,
@@ -199,3 +201,4 @@ data class SheetConfig(
     }
 }
 // === END БЛОК 2 ===
+
