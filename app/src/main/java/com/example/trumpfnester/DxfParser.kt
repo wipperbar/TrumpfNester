@@ -46,6 +46,11 @@ object DxfParser {
         val inserts: List<PendingInsert>
     )
 
+    private fun isIgnoredLayer(layer: String): Boolean =
+        layer == "DEFPOINTS" || layer.contains("MEASURE") || layer.contains("DIM") ||
+            layer.contains("AXIS") || layer.contains("CENTER") || layer.contains("FRAME") ||
+            layer.contains("BORDER") || layer.contains("TEXT")
+
     private fun isEngravingEntity(layer: String, colorCode: Int): Boolean =
         colorCode == 2 || layer.contains("ENGRAV") || layer.contains("MARK") ||
             layer.contains("KENN") || layer.contains("YELLOW") || layer.contains("GRAV")
@@ -68,6 +73,8 @@ object DxfParser {
         return Seg(p1, p2, isArc = true, center = Point2D(cx, cy), radius = r, ccw = bulge > 0)
     }
     // === END БЛОК 1 ===
+
+
 
 
     // === БЛОК 2: РАЗБОР БАЗОВЫХ DXF-ПРИМИТИВОВ (LINE, CIRCLE, ARC, LWPOLYLINE) ===
@@ -583,6 +590,49 @@ object DxfParser {
 
 
     // === БЛОК 6: ЮВЕЛИРНАЯ СШИВКА СЕГМЕНТОВ В КОНТУРЫ БЕЗ ИСКАЖЕНИЯ УГЛОВ ===
+    private data class BBox(val minX: Double, val minY: Double, val maxX: Double, val maxY: Double) {
+        val width get() = maxX - minX
+        val height get() = maxY - minY
+        val area get() = width * height
+        fun contains(other: BBox): Boolean =
+            other.minX >= minX - 0.5 && other.maxX <= maxX + 0.5 &&
+                other.minY >= minY - 0.5 && other.maxY <= maxY + 0.5
+    }
+
+    private fun isAngleInArc(angleDeg: Double, startDeg: Double, endDeg: Double, isClockwise: Boolean = false): Boolean {
+        val a = (angleDeg % 360.0 + 360.0) % 360.0
+        val s = if (isClockwise) (endDeg % 360.0 + 360.0) % 360.0 else (startDeg % 360.0 + 360.0) % 360.0
+        val e = if (isClockwise) (startDeg % 360.0 + 360.0) % 360.0 else (endDeg % 360.0 + 360.0) % 360.0
+        return if (s <= e) a in s..e else (a >= s || a <= e)
+    }
+
+    private fun getBBox(es: List<DxfEntity>): BBox {
+        var x1 = Double.MAX_VALUE; var y1 = Double.MAX_VALUE
+        var x2 = -Double.MAX_VALUE; var y2 = -Double.MAX_VALUE
+        fun addPt(px: Double, py: Double) {
+            if (px < x1) x1 = px; if (py < y1) y1 = py
+            if (px > x2) x2 = px; if (py > y2) y2 = py
+        }
+        es.forEach { e ->
+            when (e) {
+                is DxfEntity.Line -> { addPt(e.start.x, e.start.y); addPt(e.end.x, e.end.y) }
+                is DxfEntity.Arc -> {
+                    if (e.isFullCircle) {
+                        addPt(e.center.x - e.radius, e.center.y - e.radius)
+                        addPt(e.center.x + e.radius, e.center.y + e.radius)
+                    } else {
+                        addPt(e.start.x, e.start.y); addPt(e.end.x, e.end.y)
+                        if (isAngleInArc(0.0, e.startAngleDeg, e.endAngleDeg, e.isClockwise)) addPt(e.center.x + e.radius, e.center.y)
+                        if (isAngleInArc(90.0, e.startAngleDeg, e.endAngleDeg, e.isClockwise)) addPt(e.center.x, e.center.y + e.radius)
+                        if (isAngleInArc(180.0, e.startAngleDeg, e.endAngleDeg, e.isClockwise)) addPt(e.center.x - e.radius, e.center.y)
+                        if (isAngleInArc(270.0, e.startAngleDeg, e.endAngleDeg, e.isClockwise)) addPt(e.center.x, e.center.y - e.radius)
+                    }
+                }
+            }
+        }
+        return if (x1 == Double.MAX_VALUE) BBox(0.0, 0.0, 0.0, 0.0) else BBox(x1, y1, x2, y2)
+    }
+
     fun buildPartsFromEntities(
         cutEntities: List<DxfEntity>,
         engraveEntities: List<DxfEntity>,
@@ -601,11 +651,11 @@ object DxfParser {
                 isFullCircle = e.isFullCircle
             )
         }
-        val cutSegs = cutEntities.map { entityToSeg(it) }
-        val engraveSegs = engraveEntities.map { entityToSeg(it) }
-        return buildPartsFromSegs(cutSegs, engraveSegs, fileName, quantity)
+        return buildPartsFromSegs(cutEntities.map { entityToSeg(it) }, engraveEntities.map { entityToSeg(it) }, fileName, quantity)
     }
+    // === END БЛОК 6 ===
 
+    // === БЛОК 7: СБОРКА ДЕТАЛЕЙ DxfPart С ТОЧНОЙ СШИВКОЙ МЕЛКИХ КОНТУРОВ ===
     private fun buildPartsFromSegs(
         cutSegs: List<Seg>,
         engraveSegs: List<Seg>,
@@ -694,85 +744,10 @@ object DxfParser {
         val looseChains = if (openRemainder.isNotEmpty()) chainSegs(openRemainder, 0.18) else emptyList()
 
         val rawChains = (closedStrict + looseChains).map { closeIfNear(it, 0.20) }
-        val engraveChains = chainSegs(engraveSegs, 0.05)
-        // === END БЛОК 6 ===
-
-
-    
-    // === БЛОК 7: РАСЧЁТ ГАБАРИТОВ КОНТУРА И СБОРКА ДЕТАЛИ DxfPart ===
-    private data class BBox(val minX: Double, val minY: Double, val maxX: Double, val maxY: Double) {
-        val width get() = maxX - minX
-        val height get() = maxY - minY
-        val area get() = width * height
-        fun contains(other: BBox): Boolean =
-            other.minX >= minX - 0.5 && other.maxX <= maxX + 0.5 &&
-                other.minY >= minY - 0.5 && other.maxY <= maxY + 0.5
-    }
-
-    private fun isAngleInArc(angleDeg: Double, startDeg: Double, endDeg: Double): Boolean {
-        val a = (angleDeg % 360.0 + 360.0) % 360.0
-        val s = (startDeg % 360.0 + 360.0) % 360.0
-        val e = (endDeg % 360.0 + 360.0) % 360.0
-        return if (s <= e) a in s..e else (a >= s || a <= e)
-    }
-
-    private fun getBBox(es: List<DxfEntity>): BBox {
-        var x1 = Double.MAX_VALUE; var y1 = Double.MAX_VALUE
-        var x2 = -Double.MAX_VALUE; var y2 = -Double.MAX_VALUE
-        fun addPt(px: Double, py: Double) {
-            if (px < x1) x1 = px; if (py < y1) y1 = py
-            if (px > x2) x2 = px; if (py > y2) y2 = py
-        }
-        es.forEach { e ->
-            when (e) {
-                is DxfEntity.Line -> { addPt(e.start.x, e.start.y); addPt(e.end.x, e.end.y) }
-                is DxfEntity.Arc -> {
-                    if (e.isFullCircle) {
-                        addPt(e.center.x - e.radius, e.center.y - e.radius)
-                        addPt(e.center.x + e.radius, e.center.y + e.radius)
-                    } else {
-                        addPt(e.start.x, e.start.y); addPt(e.end.x, e.end.y)
-                        if (isAngleInArc(0.0, e.startAngleDeg, e.endAngleDeg)) addPt(e.center.x + e.radius, e.center.y)
-                        if (isAngleInArc(90.0, e.startAngleDeg, e.endAngleDeg)) addPt(e.center.x, e.center.y + e.radius)
-                        if (isAngleInArc(180.0, e.startAngleDeg, e.endAngleDeg)) addPt(e.center.x - e.radius, e.center.y)
-                        if (isAngleInArc(270.0, e.startAngleDeg, e.endAngleDeg)) addPt(e.center.x, e.center.y - e.radius)
-                    }
-                }
-            }
-        }
-        return if (x1 == Double.MAX_VALUE) BBox(0.0, 0.0, 0.0, 0.0) else BBox(x1, y1, x2, y2)
-    }
-
-    fun buildPartsFromEntities(
-        cutEntities: List<DxfEntity>,
-        engraveEntities: List<DxfEntity>,
-        fileName: String,
-        quantity: Int
-    ): List<DxfPart> {
-        fun toSegs(es: List<DxfEntity>): List<Seg> = es.map { e ->
-            when (e) {
-                is DxfEntity.Line -> Seg(e.start, e.end)
-                is DxfEntity.Arc -> Seg(e.start, e.end, true, e.center, e.radius, ccw = true, isFullCircle = e.isFullCircle)
-            }
-        }
-        return buildPartsFromSegs(toSegs(cutEntities), toSegs(engraveEntities), fileName, quantity)
-    }
-
-    private fun buildPartsFromSegs(
-        cutSegs: List<Seg>,
-        engraveSegs: List<Seg>,
-        fileName: String,
-        quantity: Int
-    ): List<DxfPart> {
-        val rawChains = chainSegs(cutSegs, 0.85)
         if (rawChains.isEmpty()) return emptyList()
-        val closedRaw = rawChains.filter { isChainClosed(it, 1.55) }
-        val filteredChains = if (closedRaw.isNotEmpty()) closedRaw else rawChains
-        val chains = filteredChains
-            .map { roundSharpCorners(it, 0.20) }
-            .map { chain -> chain.map { it.toEntity() } }
 
-        val engraveChains = chainSegs(engraveSegs, 0.85)
+        val chains = rawChains.map { chain -> chain.map { it.toEntity() } }
+        val engraveChains = chainSegs(engraveSegs, 0.05)
             .map { chain -> chain.map { it.toEntity() } }
             .map { it to getBBox(it) }
 
@@ -817,8 +792,8 @@ object DxfParser {
         }
         return resultParts
     }
+    // === END БЛОК 7 ===
 }
-
 
 
 
