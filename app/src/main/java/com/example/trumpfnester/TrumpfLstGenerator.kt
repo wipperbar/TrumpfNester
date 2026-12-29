@@ -346,7 +346,7 @@ object TrumpfLstGenerator {
     }
     // === END БЛОК 2 ===
 
-    // === БЛОК 3: ПОДПРОГРАММА ДЕТАЛИ (СТАНДАРТ CW/CCW, РЕЖИМЫ 100/200/300, TC_WAIT И МИКРОПЕРЕМЫЧКИ) ===
+    // === БЛОК 3: ПОДПРОГРАММА ДЕТАЛИ (ВРЕЗКА ПО ДУГЕ В СЕРЕДИНУ ГРАНИ, ИМПУЛЬС ДЛЯ МАЛЫХ ОТВЕРСТИЙ И МИКРОПЕРЕМЫЧКИ) ===
     private fun writeSubprogram(
         sb: StringBuilder,
         subName: String,
@@ -420,7 +420,6 @@ object TrumpfLstGenerator {
 
             val isHole = contour.isHole
             val rawCcw = isContourCcw(contour)
-            // Стандарт TRUMPF: в AUTO наружный контур идёт по часовой (CW), отверстия — против часовой (CCW)
             val needReverse = when (config.contourDirection) {
                 ContourCutDirection.AUTO -> if (isHole) !rawCcw else rawCcw
                 ContourCutDirection.CLOCKWISE -> rawCcw
@@ -428,15 +427,24 @@ object TrumpfLstGenerator {
             }
             val directedContour = if (needReverse) reverseContourEntities(contour) else contour
             val isCcw = isContourCcw(directedContour)
-            val workEntities = if (!config.kerfCorrection && !isGrid && halfKerf > 0.001) {
+            val offsetList = if (!config.kerfCorrection && !isGrid && halfKerf > 0.001) {
                 offsetContourEntities(directedContour, if (isHole) -halfKerf else halfKerf, isCcw)
             } else {
                 directedContour.entities
             }
+            val workEntities = if (isGrid) offsetList else reorderContourToMidLongestEdge(offsetList)
 
             val startPt = workEntities.first().start
-            val leadLen = if (isGrid) 0.0 else if (isHole) config.holeLeadInLength else config.outerLeadInLength
-            val piercePt = if (isGrid) startPt else computePiercePointFromEntities(workEntities, startPt, leadLen, isHole, isCcw)
+            val contourSpan = computeContourMaxSpan(workEntities)
+            val isMicroThickHole = !isGrid && isHole && config.thickness >= 6.0 && contourSpan < config.thickness
+
+            val rawLeadLen = if (isGrid) 0.0 else if (isHole) config.holeLeadInLength else config.outerLeadInLength
+            val leadPlan = if (isGrid) {
+                LeadInPlan(startPt, startPt, false, 0.0, 0.0, false)
+            } else {
+                computeLeadInPlan(workEntities, startPt, rawLeadLen, isHole, isCcw, config.arcLeadIn && !isMicroThickHole, isMicroThickHole)
+            }
+            val piercePt = leadPlan.piercePt
 
             if (config.filmEvaporation && !isGrid) {
                 val dxVap = piercePt.x - curX
@@ -466,17 +474,21 @@ object TrumpfLstGenerator {
                 curX = piercePt.x; curY = piercePt.y
             }
 
-            val contourSpan = computeContourMaxSpan(workEntities)
             val baseCutType = when {
                 isGrid -> 100
+                isMicroThickHole -> 300
                 contourSpan < 25.0 -> 300
                 contourSpan < 80.0 -> 200
                 else -> 100
             }
-            val useThickStepLeadIn = !isGrid && (config.arcLeadIn || config.thickness >= 5.0) && leadLen >= 1.5
-            val speedFlag = if (config.sprintLineCut || useThickStepLeadIn) baseCutType + 10 else baseCutType
-            val comment = if (config.sprintLineCut || useThickStepLeadIn) ";SprintLine" else ";LTT2"
-            sb.appendLine("${nextN()}TC_LASER_ON(9,\"$techTable\",${config.pierceMode.code},$speedFlag)$comment")
+            val effectivePierceCode = if (isMicroThickHole) 12 else config.pierceMode.code
+            val speedFlag = if (config.sprintLineCut && !isMicroThickHole) baseCutType + 10 else baseCutType
+            val comment = when {
+                isMicroThickHole -> ";PULSE_MICRO_HOLE"
+                config.sprintLineCut -> ";SprintLine"
+                else -> ";LTT2"
+            }
+            sb.appendLine("${nextN()}TC_LASER_ON(9,\"$techTable\",$effectivePierceCode,$speedFlag)$comment")
 
             if (config.kerfCorrection && !isGrid) {
                 val corrSide = when {
@@ -490,26 +502,17 @@ object TrumpfLstGenerator {
 
             val dxLead = startPt.x - curX
             val dyLead = startPt.y - curY
-            val totalLead = hypot(dxLead, dyLead)
-            if (totalLead > 0.001) {
-                if (useThickStepLeadIn && totalLead >= 1.4) {
-                    val arcR = minOf(0.9, totalLead * 0.35)
-                    val ratio1 = ((totalLead - arcR - 0.35) / totalLead).coerceIn(0.4, 0.85)
-                    val ratio2 = ((totalLead - arcR) / totalLead).coerceIn(ratio1, 0.92)
-                    sb.appendLine("${nextN()}G01X${f3(dxLead * ratio1)}Y${f3(dyLead * ratio1)}")
-                    sb.appendLine("${nextN()}TC_LASER_ON(11,\"$techTable\",0,$baseCutType);LTT2")
-                    sb.appendLine("${nextN()}G01X${f3(dxLead * (ratio2 - ratio1))}Y${f3(dyLead * (ratio2 - ratio1))}")
-                    val remX = dxLead * (1.0 - ratio2)
-                    val remY = dyLead * (1.0 - ratio2)
-                    val perpX = -remY * 0.5
-                    val perpY = remX * 0.5
-                    sb.appendLine("${nextN()}G03X${f3(remX)}Y${f3(remY)}I${f3(remX * 0.5 + perpX)}J${f3(remY * 0.5 + perpY)}")
+            if (hypot(dxLead, dyLead) > 0.001) {
+                if (leadPlan.useArc) {
+                    val gArc = if (leadPlan.arcClockwise) "G02" else "G03"
+                    val iPart = if (abs(leadPlan.iRel) > 0.0005) "I${f3(leadPlan.iRel)}" else ""
+                    val jPart = if (abs(leadPlan.jRel) > 0.0005) "J${f3(leadPlan.jRel)}" else ""
+                    sb.appendLine("${nextN()}$gArc" + "X${f3(dxLead)}Y${f3(dyLead)}$iPart$jPart")
                 } else {
                     sb.appendLine("${nextN()}G01X${f3(dxLead)}Y${f3(dyLead)}")
                 }
                 curX = startPt.x; curY = startPt.y
             }
-
             val applyMj = config.useMicrojoints && !isGrid && !isHole && config.microjointWidthMm > 0.05
             val mjGap = config.microjointWidthMm.coerceIn(0.1, 5.0)
             val oppIdx = if (applyMj && config.microjointPlacement == MicrojointPlacement.END_AND_OPPOSITE && workEntities.size >= 2) {
@@ -576,7 +579,92 @@ object TrumpfLstGenerator {
     }
     // === END БЛОК 3 ===
 
-    // === БЛОК 4: ГЕОМЕТРИЧЕСКИЕ ФУНКЦИИ (ОБХОД CW/CCW, УГЛЫ, СМЕЩЕНИЕ КЕРФА И ВРЕЗКА) ===
+
+    // === БЛОК 4: ГЕОМЕТРИЧЕСКИЕ ФУНКЦИИ (ВРЕЗКА ПО ДУГЕ В СЕРЕДИНУ ГРАНИ, CW/CCW, УГЛЫ И КЕРФ) ===
+    private data class LeadInPlan(
+        val piercePt: Point2D,
+        val entryPt: Point2D,
+        val useArc: Boolean,
+        val iRel: Double,
+        val jRel: Double,
+        val arcClockwise: Boolean
+    )
+
+    private fun reorderContourToMidLongestEdge(entities: List<DxfEntity>): List<DxfEntity> {
+        if (entities.isEmpty()) return entities
+        val first = entities.first()
+        if (first is DxfEntity.Arc && first.isFullCircle) return entities
+
+        var bestIdx = -1
+        var bestLen = 1.5
+        entities.forEachIndexed { idx, e ->
+            if (e is DxfEntity.Line) {
+                val len = hypot(e.end.x - e.start.x, e.end.y - e.start.y)
+                if (len > bestLen) {
+                    bestLen = len
+                    bestIdx = idx
+                }
+            }
+        }
+        if (bestIdx == -1) return entities
+        val target = entities[bestIdx] as DxfEntity.Line
+        val midPt = Point2D((target.start.x + target.end.x) * 0.5, (target.start.y + target.end.y) * 0.5)
+        val secondHalf = DxfEntity.Line(midPt, target.end)
+        val firstHalf = DxfEntity.Line(target.start, midPt)
+
+        val result = ArrayList<DxfEntity>(entities.size + 1)
+        result.add(secondHalf)
+        for (i in (bestIdx + 1) until entities.size) result.add(entities[i])
+        for (i in 0 until bestIdx) result.add(entities[i])
+        result.add(firstHalf)
+        return result
+    }
+
+    private fun computeLeadInPlan(
+        entities: List<DxfEntity>,
+        startPt: Point2D,
+        leadLen: Double,
+        isHole: Boolean,
+        isCcw: Boolean,
+        wantArc: Boolean,
+        isMicroThickHole: Boolean
+    ): LeadInPlan {
+        if (entities.isEmpty()) return LeadInPlan(startPt, startPt, false, 0.0, 0.0, false)
+        val first = entities.first()
+        if (first is DxfEntity.Arc && first.isFullCircle) {
+            val effLead = if (isMicroThickHole) first.radius else leadLen.coerceAtMost(first.radius * 0.85)
+            val pr = if (isHole) (first.radius - effLead).coerceAtLeast(0.0) else (first.radius + effLead)
+            val pPt = Point2D(first.center.x + pr, first.center.y)
+            return LeadInPlan(pPt, startPt, false, 0.0, 0.0, false)
+        }
+        if (leadLen <= 0.01) return LeadInPlan(startPt, startPt, false, 0.0, 0.0, false)
+
+        val dx = first.end.x - first.start.x
+        val dy = first.end.y - first.start.y
+        val len = hypot(dx, dy).takeIf { it > 1e-5 } ?: return LeadInPlan(startPt, startPt, false, 0.0, 0.0, false)
+        val tx = dx / len
+        val ty = dy / len
+        val outX = ty * (if (isCcw) 1.0 else -1.0)
+        val outY = -tx * (if (isCcw) 1.0 else -1.0)
+        val sideSign = if (isHole) -1.0 else 1.0
+        val nx = outX * sideSign
+        val ny = outY * sideSign
+
+        val effLead = leadLen.coerceAtMost(len * 0.85).coerceAtLeast(0.4)
+        if (wantArc && effLead >= 0.6) {
+            val arcCenter = Point2D(startPt.x + nx * effLead, startPt.y + ny * effLead)
+            val pPt = Point2D(arcCenter.x - tx * effLead, arcCenter.y - ty * effLead)
+            val iRel = arcCenter.x - pPt.x
+            val jRel = arcCenter.y - pPt.y
+            val v1x = pPt.x - arcCenter.x; val v1y = pPt.y - arcCenter.y
+            val v2x = startPt.x - arcCenter.x; val v2y = startPt.y - arcCenter.y
+            val cross = v1x * v2y - v1y * v2x
+            return LeadInPlan(pPt, startPt, useArc = true, iRel = iRel, jRel = jRel, arcClockwise = cross < 0.0)
+        }
+        val pPt = Point2D(startPt.x + nx * effLead, startPt.y + ny * effLead)
+        return LeadInPlan(pPt, startPt, false, 0.0, 0.0, false)
+    }
+
     private fun computeContourMaxSpan(entities: List<DxfEntity>): Double {
         if (entities.isEmpty()) return 100.0
         var minX = Double.POSITIVE_INFINITY; var minY = Double.POSITIVE_INFINITY
@@ -675,28 +763,6 @@ object TrumpfLstGenerator {
         }
     }
 
-    private fun computePiercePointFromEntities(
-        entities: List<DxfEntity>,
-        startPt: Point2D,
-        leadLen: Double,
-        isHole: Boolean,
-        isCcw: Boolean
-    ): Point2D {
-        if (leadLen <= 0.01 || entities.isEmpty()) return startPt
-        val first = entities.first()
-        if (first is DxfEntity.Arc && first.isFullCircle) {
-            val pr = if (isHole) (first.radius - leadLen).coerceAtLeast(0.4) else (first.radius + leadLen)
-            return Point2D(first.center.x + pr, first.center.y)
-        }
-        val dx = first.end.x - first.start.x
-        val dy = first.end.y - first.start.y
-        val len = hypot(dx, dy).takeIf { it > 1e-5 } ?: return startPt
-        val outX = (dy / len) * (if (isCcw) 1.0 else -1.0)
-        val outY = (-dx / len) * (if (isCcw) 1.0 else -1.0)
-        val sign = if (isHole) -1.0 else 1.0
-        return Point2D(startPt.x + outX * leadLen * sign, startPt.y + outY * leadLen * sign)
-    }
-
     private fun offsetContourEntities(contour: DxfContour, offsetDist: Double, isCcw: Boolean): List<DxfEntity> {
         if (abs(offsetDist) < 1e-4) return contour.entities
         return contour.entities.map { e ->
@@ -744,6 +810,7 @@ object TrumpfLstGenerator {
         return bestIdx
     }
     // === END БЛОК 4 ===
+
 
   
     // === БЛОК 5: ОБМЕН БЛОКАМИ КОДА С РЕДАКТОРОМ .LST И СОХРАНЕНИЕ ТОЧНОГО РЕГИСТРА ИМЕНИ ===
