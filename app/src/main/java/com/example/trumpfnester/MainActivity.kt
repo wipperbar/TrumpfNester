@@ -11,34 +11,45 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.util.Locale
+import kotlin.math.cos
+import kotlin.math.sin
+
 
 // === БЛОК 1: ЗАВОДСКИЕ ТОЛЩИНЫ TRUMPF, ТЁМНАЯ CAD/CAM ТЕМА И ТОЧКА ВХОДА ===
 private val STEEL_THICKNESSES = listOf(0.8, 1.0, 1.2, 1.5, 2.0, 2.5, 3.0, 4.0, 5.0, 6.0, 8.0, 10.0, 12.0, 15.0, 16.0, 20.0)
@@ -1466,8 +1477,9 @@ fun NesterScreen(
     }
     // === END БЛОК 10 ===
 
+}
 
-   // === БЛОК 11: ПРЕВЬЮ ДЕТАЛИ В БИБЛИОТЕКЕ И АНИМИРОВАННЫЙ ЭКРАН ЗАПУСКА ===
+// === БЛОК 11: ПРЕВЬЮ ДЕТАЛИ В БИБЛИОТЕКЕ И АНИМИРОВАННЫЙ ЭКРАН ЗАПУСКА ===
 @Composable
 fun PartPreviewThumbnail(part: DxfPart, modifier: Modifier = Modifier) {
     Surface(
@@ -1687,49 +1699,3 @@ fun LaserSplashScreen(
 }
 // === END БЛОК 11 ===
 
-
-// === БЛОК 12: МИНИАТЮРА-ПРЕВЬЮ КОНТУРА ДЕТАЛИ В БИБЛИОТЕКЕ ===
-@Composable
-fun PartPreviewThumbnail(part: DxfPart, modifier: Modifier = Modifier) {
-    Surface(
-        modifier = modifier,
-        color = Color(0xFF090D16),
-        shape = RoundedCornerShape(6.dp),
-        border = BorderStroke(1.dp, Color(0xFF334155))
-    ) {
-        Canvas(modifier = Modifier.fillMaxSize().padding(5.dp)) {
-            val pw = part.width.coerceAtLeast(0.1).toFloat()
-            val ph = part.height.coerceAtLeast(0.1).toFloat()
-            val sc = minOf(size.width / pw, size.height / ph)
-            val offX = (size.width - pw * sc) / 2f
-            val offY = (size.height - ph * sc) / 2f
-
-            fun mapPt(x: Double, y: Double): Offset =
-                Offset(offX + (x * sc).toFloat(), offY + ((part.height - y) * sc).toFloat())
-
-            part.contours.forEach { c ->
-                val col = when {
-                    c.isEngraving -> Color(0xFFFACC15)
-                    c.isHole -> Color(0xFF38BDF8)
-                    else -> Color(0xFF10B981)
-                }
-                c.entities.forEach { ent ->
-                    when (ent) {
-                        is DxfEntity.Line -> drawLine(col, mapPt(ent.start.x, ent.start.y), mapPt(ent.end.x, ent.end.y), strokeWidth = 1.6f)
-                        is DxfEntity.Arc -> {
-                            val ctr = mapPt(ent.center.x, ent.center.y)
-                            val rPx = (ent.radius * sc).toFloat()
-                            if (ent.isFullCircle) {
-                                drawCircle(col, radius = rPx, center = ctr, style = Stroke(width = 1.6f))
-                            } else {
-                                val sweep = ((ent.endAngleDeg - ent.startAngleDeg + 360.0) % 360.0).toFloat()
-                                val start = (-ent.startAngleDeg).toFloat()
-                                drawArc(col, startAngle = start, sweepAngle = -sweep, useCenter = false, topLeft = Offset(ctr.x - rPx, ctr.y - rPx), size = Size(rPx * 2f, rPx * 2f), style = Stroke(width = 1.6f))
-                            }
-                        }
-                    }
-                }
-            }
-        }
-    }
-}
