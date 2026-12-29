@@ -581,116 +581,124 @@ object DxfParser {
         return buildPartsFromSegs(cutSegs, engraveSegs, fileName, quantity)
     }
 
-    // === БЛОК 6: СШИВКА ЦЕПОЧЕК (0.85 ММ), АВТОЗАМЫКАНИЕ ДО 1.5 ММ И СКРУГЛЕНИЕ УГЛОВ R0.20 ===
-    private fun isIgnoredLayer(layer: String): Boolean =
-        layer == "DEFPOINTS" || layer.contains("DIM") || layer.contains("AXIS") ||
-            layer.contains("RAMKA") || layer.contains("FRAME") || layer.contains("TEXT") ||
-            layer.contains("MEASURE") || layer.contains("CENTER")
 
-    private fun chainSegs(segs: List<Seg>, tol: Double = 0.85): List<List<Seg>> {
-        val rem = segs.toMutableList()
-        val chains = mutableListOf<List<Seg>>()
-        while (rem.isNotEmpty()) {
-            val first = rem.removeAt(0)
-            if (first.isFullCircle) { chains.add(listOf(first)); continue }
-            val chain = mutableListOf(first)
-            while (true) {
-                val tail = chain.last().end
-                val idx = rem.indexOfFirst {
-                    !it.isFullCircle && (hypot(it.start.x - tail.x, it.start.y - tail.y) < tol || hypot(it.end.x - tail.x, it.end.y - tail.y) < tol)
-                }
-                if (idx != -1) {
-                    val nextSeg = rem.removeAt(idx)
-                    if (hypot(nextSeg.start.x - tail.x, nextSeg.start.y - tail.y) < tol) chain.add(nextSeg)
-                    else chain.add(nextSeg.reversed())
-                } else break
-            }
-            while (true) {
-                val head = chain.first().start
-                val idx = rem.indexOfFirst {
-                    !it.isFullCircle && (hypot(it.end.x - head.x, it.end.y - head.y) < tol || hypot(it.start.x - head.x, it.start.y - head.y) < tol)
-                }
-                if (idx != -1) {
-                    val prevSeg = rem.removeAt(idx)
-                    if (hypot(prevSeg.end.x - head.x, prevSeg.end.y - head.y) < tol) chain.add(0, prevSeg)
-                    else chain.add(0, prevSeg.reversed())
-                } else break
-            }
-            if (chain.size >= 2) {
-                val gap = hypot(chain.first().start.x - chain.last().end.x, chain.first().start.y - chain.last().end.y)
-                if (gap in 0.02..1.5) {
-                    chain.add(Seg(chain.last().end, chain.first().start))
-                }
-            }
-            chains.add(chain)
+    // === БЛОК 6: ЮВЕЛИРНАЯ СШИВКА СЕГМЕНТОВ В КОНТУРЫ БЕЗ ИСКАЖЕНИЯ УГЛОВ ===
+    fun buildPartsFromEntities(
+        cutEntities: List<DxfEntity>,
+        engraveEntities: List<DxfEntity>,
+        fileName: String,
+        quantity: Int
+    ): List<DxfPart> {
+        fun entityToSeg(e: DxfEntity): Seg = when (e) {
+            is DxfEntity.Line -> Seg(e.start, e.end)
+            is DxfEntity.Arc -> Seg(
+                start = e.start,
+                end = e.end,
+                isArc = true,
+                center = e.center,
+                radius = e.radius,
+                ccw = !e.isClockwise,
+                isFullCircle = e.isFullCircle
+            )
         }
-        return chains
+        val cutSegs = cutEntities.map { entityToSeg(it) }
+        val engraveSegs = engraveEntities.map { entityToSeg(it) }
+        return buildPartsFromSegs(cutSegs, engraveSegs, fileName, quantity)
     }
 
-    private fun isChainClosed(chain: List<Seg>, tol: Double = 1.55): Boolean {
-        if (chain.isEmpty()) return false
-        if (chain.size == 1 && chain.first().isFullCircle) return true
-        if (chain.size < 2) return false
-        return hypot(chain.first().start.x - chain.last().end.x, chain.first().start.y - chain.last().end.y) <= tol
-    }
+    private fun buildPartsFromSegs(
+        cutSegs: List<Seg>,
+        engraveSegs: List<Seg>,
+        fileName: String,
+        quantity: Int
+    ): List<DxfPart> {
+        if (cutSegs.isEmpty() && engraveSegs.isEmpty()) return emptyList()
 
-    private fun roundSharpCorners(chain: List<Seg>, radiusMm: Double = 0.20): List<Seg> {
-        if (chain.size < 2) return chain
-        val closed = isChainClosed(chain, 1.55)
-        val n = chain.size
-        val trimStart = DoubleArray(n)
-        val trimEnd = DoubleArray(n)
-        val cornerArcs = arrayOfNulls<Seg>(n)
-
-        for (i in 0 until n) {
-            val nextIdx = (i + 1) % n
-            if (!closed && nextIdx == 0) break
-            val s1 = chain[i]; val s2 = chain[nextIdx]
-            if (s1.isArc || s2.isArc) continue
-
-            val len1 = hypot(s1.end.x - s1.start.x, s1.end.y - s1.start.y)
-            val len2 = hypot(s2.end.x - s2.start.x, s2.end.y - s2.start.y)
-            if (len1 < radiusMm * 2.5 || len2 < radiusMm * 2.5) continue
-
-            val u1x = (s1.start.x - s1.end.x) / len1; val u1y = (s1.start.y - s1.end.y) / len1
-            val u2x = (s2.end.x - s2.start.x) / len2; val u2y = (s2.end.y - s2.start.y) / len2
-
-            val dot = (u1x * u2x + u1y * u2y).coerceIn(-1.0, 1.0)
-            val angle = acos(dot)
-            if (angle in 0.15..2.70) {
-                val halfAng = angle / 2.0
-                val tanDist = (radiusMm / tan(halfAng)).coerceAtMost(minOf(len1, len2) * 0.4)
-                val actualR = tanDist * tan(halfAng)
-                if (actualR >= 0.05) {
-                    trimEnd[i] = tanDist; trimStart[nextIdx] = tanDist
-                    val pArcStart = Point2D(s1.end.x + u1x * tanDist, s1.end.y + u1y * tanDist)
-                    val pArcEnd = Point2D(s2.start.x + u2x * tanDist, s2.start.y + u2y * tanDist)
-                    val bisX = u1x + u2x; val bisY = u1y + u2y
-                    val bisLen = hypot(bisX, bisY).takeIf { it > 1e-6 } ?: 1.0
-                    val distToCenter = actualR / sin(halfAng)
-                    val cx = s1.end.x + (bisX / bisLen) * distToCenter
-                    val cy = s1.end.y + (bisY / bisLen) * distToCenter
-                    val cross = (-u1x) * u2y - (-u1y) * u2x
-                    cornerArcs[i] = Seg(pArcStart, pArcEnd, isArc = true, center = Point2D(cx, cy), radius = actualR, ccw = cross > 0.0)
+        fun chainSegs(segs: List<Seg>, tol: Double): List<List<Seg>> {
+            val unused = segs.filter { it.isFullCircle || hypot(it.end.x - it.start.x, it.end.y - it.start.y) > 1e-4 }.toMutableList()
+            val chains = mutableListOf<List<Seg>>()
+            while (unused.isNotEmpty()) {
+                val first = unused.removeAt(0)
+                if (first.isFullCircle) {
+                    chains.add(listOf(first))
+                    continue
                 }
+                val chain = mutableListOf(first)
+                var extended = true
+                while (extended) {
+                    extended = false
+                    val head = chain.first().start
+                    val tail = chain.last().end
+                    if (chain.size >= 3 && hypot(tail.x - head.x, tail.y - head.y) <= tol) break
+
+                    var bestIdx = -1
+                    var bestDist = tol
+                    var attachToTail = true
+                    var reverseSeg = false
+
+                    for (i in unused.indices) {
+                        val s = unused[i]
+                        if (s.isFullCircle) continue
+                        val dTailStart = hypot(tail.x - s.start.x, tail.y - s.start.y)
+                        if (dTailStart < bestDist) {
+                            bestDist = dTailStart; bestIdx = i; attachToTail = true; reverseSeg = false
+                        }
+                        val dTailEnd = hypot(tail.x - s.end.x, tail.y - s.end.y)
+                        if (dTailEnd < bestDist) {
+                            bestDist = dTailEnd; bestIdx = i; attachToTail = true; reverseSeg = true
+                        }
+                        val dHeadEnd = hypot(head.x - s.end.x, head.y - s.end.y)
+                        if (dHeadEnd < bestDist) {
+                            bestDist = dHeadEnd; bestIdx = i; attachToTail = false; reverseSeg = false
+                        }
+                        val dHeadStart = hypot(head.x - s.start.x, head.y - s.start.y)
+                        if (dHeadStart < bestDist) {
+                            bestDist = dHeadStart; bestIdx = i; attachToTail = false; reverseSeg = true
+                        }
+                    }
+
+                    if (bestIdx != -1) {
+                        val picked = unused.removeAt(bestIdx)
+                        val oriented = if (reverseSeg) picked.reversed() else picked
+                        if (attachToTail) {
+                            val fixed = if (oriented.isArc) oriented else oriented.copy(start = tail)
+                            chain.add(fixed)
+                        } else {
+                            val fixed = if (oriented.isArc) oriented else oriented.copy(end = head)
+                            chain.add(0, fixed)
+                        }
+                        extended = true
+                    }
+                }
+                chains.add(chain)
             }
+            return chains
         }
 
-        val out = mutableListOf<Seg>()
-        for (i in 0 until n) {
-            val s = chain[i]
-            if (s.isArc) out.add(s) else {
-                val len = hypot(s.end.x - s.start.x, s.end.y - s.start.y).takeIf { it > 1e-6 } ?: 1.0
-                val dx = (s.end.x - s.start.x) / len; val dy = (s.end.y - s.start.y) / len
-                val ns = Point2D(s.start.x + dx * trimStart[i], s.start.y + dy * trimStart[i])
-                val ne = Point2D(s.end.x - dx * trimEnd[i], s.end.y - dy * trimEnd[i])
-                if (hypot(ne.x - ns.x, ne.y - ns.y) > 0.01) out.add(Seg(ns, ne))
-            }
-            cornerArcs[i]?.let { out.add(it) }
+        fun isChainClosed(c: List<Seg>, tol: Double): Boolean {
+            if (c.isEmpty()) return false
+            if (c.size == 1 && c[0].isFullCircle) return true
+            if (c.size < 2) return false
+            return hypot(c.last().end.x - c.first().start.x, c.last().end.y - c.first().start.y) <= tol
         }
-        return out
-    }
 
+        fun closeIfNear(c: List<Seg>, tol: Double): List<Seg> {
+            if (c.size < 2 || c[0].isFullCircle) return c
+            val gap = hypot(c.last().end.x - c.first().start.x, c.last().end.y - c.first().start.y)
+            return if (gap in 1e-4..tol) c + Seg(c.last().end, c.first().start) else c
+        }
+
+        val strictChains = chainSegs(cutSegs, 0.04)
+        val closedStrict = strictChains.filter { isChainClosed(it, 0.08) }
+        val openRemainder = strictChains.filter { !isChainClosed(it, 0.08) }.flatten()
+        val looseChains = if (openRemainder.isNotEmpty()) chainSegs(openRemainder, 0.18) else emptyList()
+
+        val rawChains = (closedStrict + looseChains).map { closeIfNear(it, 0.20) }
+        val engraveChains = chainSegs(engraveSegs, 0.05)
+        // === END БЛОК 6 ===
+
+
+    
     // === БЛОК 7: РАСЧЁТ ГАБАРИТОВ КОНТУРА И СБОРКА ДЕТАЛИ DxfPart ===
     private data class BBox(val minX: Double, val minY: Double, val maxX: Double, val maxY: Double) {
         val width get() = maxX - minX
