@@ -163,16 +163,19 @@ fun NesterScreen(
     var selectedOrientation by remember { mutableStateOf(NestOrientation.AUTO) }
     var autoRotateForEconomy by remember { mutableStateOf(true) }
     var nestInScrapWindows by remember { mutableStateOf(true) }
+
     var outerLeadIn by remember { mutableStateOf("3.0") }
     var holeLeadIn by remember { mutableStateOf("2.0") }
     var arcLeadIn by remember { mutableStateOf(false) }
-    var kerfCorrection by remember { mutableStateOf(false) }
+    var kerfCorrection by remember { mutableStateOf(true) }
     var filmEvaporation by remember { mutableStateOf(false) }
     var sprintLineCut by remember { mutableStateOf(false) }
+    var cornerCooling by remember { mutableStateOf(false) }
+    var optionalStopFirstPart by remember { mutableStateOf(false) }
     var selectedPierceMode by remember { mutableStateOf(PierceMode.NORMAL) }
     var selectedTransitionMode by remember { mutableStateOf(TransitionMode.LIFT_HEAD) }
     var posLevelInput by remember { mutableStateOf("40.0") }
-    var useMicrojoints by remember { mutableStateOf(true) }
+    var useMicrojoints by remember { mutableStateOf(false) }
     var microjointWidthInput by remember { mutableStateOf("0.40") }
     var selectedMicrojointPlacement by remember { mutableStateOf(MicrojointPlacement.END_OF_CUT) }
     var prePierceAll by remember { mutableStateOf(true) }
@@ -213,7 +216,7 @@ fun NesterScreen(
     var generatedPartForDxf by remember { mutableStateOf<DxfPart?>(null) }
     // === END БЛОК 2 ===
 
-    // === БЛОК 3: КОНФИГУРАЦИЯ СТАНКА, ПОЛНАЯ И ДОПОЛНИТЕЛЬНАЯ РАСКЛАДКА БЕЗ СБРОСА РУЧНОЙ ===
+       // === БЛОК 3: КОНФИГУРАЦИЯ СТАНКА, ПОЛНАЯ И ДОПОЛНИТЕЛЬНАЯ РАСКЛАДКА БЕЗ СБРОСА РУЧНОЙ ===
     val sW = (sheetW.toDoubleOrNull() ?: 2500.0).toFloat()
     val sH = (sheetH.toDoubleOrNull() ?: 1250.0).toFloat()
 
@@ -221,6 +224,7 @@ fun NesterScreen(
         sheetW, sheetH, selectedThickness, partSpacing, edgeMargin,
         selectedMetal, selectedAlignment, selectedOrientation, autoRotateForEconomy, nestInScrapWindows,
         outerLeadIn, holeLeadIn, arcLeadIn, kerfCorrection, filmEvaporation, sprintLineCut,
+        cornerCooling, optionalStopFirstPart,
         selectedPierceMode, selectedTransitionMode, posLevelInput, useMicrojoints, microjointWidthInput,
         selectedMicrojointPlacement, prePierceAll, autoLoadSheet, sheetMeasure, selectedLoadType, selectedMarkingMode,
         selectedContourDirection, selectedCutSequenceMode
@@ -236,6 +240,8 @@ fun NesterScreen(
             filmEvaporation = filmEvaporation,
             pierceMode = selectedPierceMode,
             sprintLineCut = sprintLineCut,
+            cornerCooling = cornerCooling,
+            optionalStopFirstPart = optionalStopFirstPart,
             outerLeadInLength = outerLeadIn.toDoubleOrNull() ?: 3.0,
             holeLeadInLength = holeLeadIn.toDoubleOrNull() ?: 2.0,
             arcLeadIn = arcLeadIn,
@@ -276,6 +282,7 @@ fun NesterScreen(
         panOffset = Offset.Zero
         isNesting = false
     }
+
     LaunchedEffect(selectedCutSequenceMode) {
         if (placedParts.isNotEmpty()) {
             placedParts = NesterEngine.sortPartsForCutting(placedParts, currentCfg)
@@ -338,6 +345,7 @@ fun NesterScreen(
         }
     }
     // === END БЛОК 3 ===
+
 
 
     // === БЛОК 4: ФУНКЦИИ МАНИПУЛЯЦИИ С ВЫДЕЛЕННЫМИ ДЕТАЛЯМИ ===
@@ -533,6 +541,7 @@ fun NesterScreen(
         }
     }
 
+
     // === БЛОК 6: ВЫДВИЖНАЯ ПРАВАЯ ШТОРКА НАСТРОЕК (🔧) И СТАТИСТИКИ РЕЗКИ ===
     val availableThicknesses = if (selectedMetal == MetalType.BLACK_STEEL) STEEL_THICKNESSES else STAINLESS_THICKNESSES
 
@@ -602,8 +611,7 @@ fun NesterScreen(
                                     }
                                 }
                             }
-
-                                Text("1. Лист, материал и толщина", style = MaterialTheme.typography.labelLarge, color = Color(0xFF10B981), fontWeight = FontWeight.Bold)
+                            Text("1. Лист, материал и толщина", style = MaterialTheme.typography.labelLarge, color = Color(0xFF10B981), fontWeight = FontWeight.Bold)
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 listOf("2500" to "1250", "3000" to "1500", "2000" to "1000").forEach { (pw, ph) ->
                                     OutlinedButton(
@@ -656,6 +664,7 @@ fun NesterScreen(
                                     }
                                 }
                             }
+
                             HorizontalDivider(color = Color(0xFF1E293B))
                             Text("2. Укладка на лист", style = MaterialTheme.typography.labelLarge, color = Color(0xFF10B981), fontWeight = FontWeight.Bold)
                             var alignExp by remember { mutableStateOf(false) }
@@ -732,8 +741,11 @@ fun NesterScreen(
                                 FilterChip(selected = kerfCorrection, onClick = { kerfCorrection = !kerfCorrection }, label = { Text("Корр. реза (Kerf)", style = MaterialTheme.typography.labelSmall) }, modifier = Modifier.weight(1f))
                                 FilterChip(selected = filmEvaporation, onClick = { filmEvaporation = !filmEvaporation }, label = { Text("Испар. плёнки", style = MaterialTheme.typography.labelSmall) }, modifier = Modifier.weight(1f))
                             }
-
-                             HorizontalDivider(color = Color(0xFF1E293B))
+                            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                FilterChip(selected = cornerCooling, onClick = { cornerCooling = !cornerCooling }, label = { Text("Охлажд. углов (TC_WAIT)", style = MaterialTheme.typography.labelSmall) }, modifier = Modifier.weight(1f))
+                                FilterChip(selected = optionalStopFirstPart, onClick = { optionalStopFirstPart = !optionalStopFirstPart }, label = { Text("Стоп после 1-й (M01)", style = MaterialTheme.typography.labelSmall) }, modifier = Modifier.weight(1f))
+                            }
+                            HorizontalDivider(color = Color(0xFF1E293B))
                             Text("4. Перемычки, переходы и станок", style = MaterialTheme.typography.labelLarge, color = Color(0xFF10B981), fontWeight = FontWeight.Bold)
                             Row(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalAlignment = Alignment.CenterVertically) {
                                 FilterChip(selected = useMicrojoints, onClick = { useMicrojoints = !useMicrojoints }, label = { Text("Микроперемычки", style = MaterialTheme.typography.labelSmall) }, modifier = Modifier.weight(1f))
@@ -799,6 +811,9 @@ fun NesterScreen(
         ) {
             CompositionLocalProvider(LocalLayoutDirection provides LayoutDirection.Ltr) {
                 // === END БЛОК 6 ===
+
+
+    
                 // === БЛОК 7: ВЕРХНЯЯ ШАПКА СТАНКА, МЕНЮ ВЫХОДА И НИЖНЯЯ НАВИГАЦИЯ ===
                 Scaffold(
                     topBar = {
