@@ -405,163 +405,94 @@ fun NestCanvasBox(
 
     val sheetViewport: @Composable (Modifier) -> Unit = { vpMod ->
 
-        // === БЛОК 6: ОБРАБОТКА ЖЕСТОВ ЗУМА, ВЫДЕЛЕНИЯ И ПЕРЕТАСКИВАНИЯ (ТОЛЬКО ПО ПЕРЕКЛЮЧАТЕЛЮ) ===
-        Box(
-            modifier = vpMod
-                .background(Color(0xFF090D16))
-                .clipToBounds()
-                .pointerInput(sW, sH, currentCfg, multiSelectTapMode, boxSelectMode, hatchTapMode, contourEngraveMode, isFullScreenMode) {
-                    awaitEachGesture {
-                        val firstDown = awaitFirstDown(requireUnconsumed = false)
-                        val downPos = firstDown.position
-                        val downTimeMs = System.currentTimeMillis()
-                        var moved = false
-                        var isMultiTouch = false
-                        var longPressTriggered = false
-
-                        val baseScale = minOf(size.width / sW, size.height / sH)
-                        val startSheetX = ((downPos.x - latestPanOffset.x) / latestZoomScale) / baseScale
-                        val startSheetY = ((downPos.y - latestPanOffset.y) / latestZoomScale) / baseScale
-
-                        val hitIdx = latestPlacedParts.indexOfLast { p ->
-                            val b = getPartBoundsMm(p)
-                            startSheetX in (b[0] - 12.0)..(b[2] + 12.0) && startSheetY in (b[1] - 12.0)..(b[3] + 12.0)
-                        }
-
-                        val canMoveParts = isFullScreenMode && latestMovePartsMode && !boxSelectMode && !hatchTapMode && !contourEngraveMode
-                        var draggingIndices: Set<Int> = emptySet()
-                        if (canMoveParts) {
-                            if (hitIdx != -1 && hitIdx in latestSelectedIndices) {
-                                draggingIndices = latestSelectedIndices
-                            } else if (hitIdx != -1) {
-                                draggingIndices = setOf(hitIdx)
-                            }
-                        }
-
-                        val initialListSnapshot = latestPlacedParts.toList()
-
-                        if (boxSelectMode) {
-                            selectionBoxStart = Offset(startSheetX, startSheetY)
-                            selectionBoxEnd = Offset(startSheetX, startSheetY)
-                        }
-
-                        do {
-                            val event = awaitPointerEvent()
-                            val activePointers = event.changes.count { it.pressed }
-
-                            if (activePointers >= 2) {
-                                isMultiTouch = true
+                        // === БЛОК 6: ПЕРЕТАСКИВАНИЕ ДЕТАЛЕЙ С ЖЁСТКИМ ОГРАНИЧИТЕЛЕМ ПО ЛИСТУ И МАГНИТОМ ЗАЗОРА ===
+                        if (draggingIndices.isNotEmpty()) {
+                            val totalDxMm = (curPos.x - startPos.x) / (baseScale * latestZoomScale)
+                            val totalDyMm = (curPos.y - startPos.y) / (baseScale * latestZoomScale)
+                            if (!moved && hypot(curPos.x - startPos.x, curPos.y - startPos.y) > 8f) {
                                 moved = true
-                                selectionBoxStart = null
-                                selectionBoxEnd = null
-                                val zoomChange = event.calculateZoom()
-                                val panChange = event.calculatePan()
-                                val newScale = (latestZoomScale * zoomChange).coerceIn(1f, 25f)
-                                onZoomScaleChange(newScale)
-                                if (newScale > 1f) onPanOffsetChange(latestPanOffset + panChange) else onPanOffsetChange(Offset.Zero)
-                                event.changes.forEach { if (it.positionChanged()) it.consume() }
-                            } else if (activePointers == 1 && !isMultiTouch) {
-                                val change = event.changes.first()
-                                val delta = change.position - change.previousPosition
-                                val distPx = hypot(change.position.x - downPos.x, change.position.y - downPos.y)
+                            }
+                            if (moved) {
+                                var effDx = totalDxMm.toDouble()
+                                var effDy = totalDyMm.toDouble()
 
-                                if (!moved && !longPressTriggered && hitIdx != -1 &&
-                                    !boxSelectMode && !hatchTapMode && !contourEngraveMode &&
-                                    System.currentTimeMillis() - downTimeMs > 420L && distPx <= 10f
-                                ) {
-                                    longPressTriggered = true
-                                    onSelectedIndicesChange(setOf(hitIdx))
-                                    longPressMenuPartIndex = hitIdx
-                                    longPressSheetPt = Offset(startSheetX, startSheetY)
-                                    change.consume()
-                                    break
+                                val movingBounds = draggingIndices.mapNotNull { idx ->
+                                    initialListSnapshot.getOrNull(idx)?.let { getPartBoundsMm(it) }
+                                }
+                                if (movingBounds.isNotEmpty()) {
+                                    val margin = currentCfg.edgeMargin.coerceAtLeast(0.0)
+                                    val minAllowedX = margin
+                                    val minAllowedY = margin
+                                    val maxAllowedX = (sW.toDouble() - margin).coerceAtLeast(minAllowedX + 1.0)
+                                    val maxAllowedY = (sH.toDouble() - margin).coerceAtLeast(minAllowedY + 1.0)
+
+                                    val gMinX = movingBounds.minOf { it[0] }
+                                    val gMinY = movingBounds.minOf { it[1] }
+                                    val gMaxX = movingBounds.maxOf { it[2] }
+                                    val gMaxY = movingBounds.maxOf { it[3] }
+
+                                    if (gMinX + effDx < minAllowedX) effDx = minAllowedX - gMinX
+                                    if (gMaxX + effDx > maxAllowedX) effDx = maxAllowedX - gMaxX
+                                    if (gMinY + effDy < minAllowedY) effDy = minAllowedY - gMinY
+                                    if (gMaxY + effDy > maxAllowedY) effDy = maxAllowedY - gMaxY
                                 }
 
-                                if (distPx > 8f) moved = true
-                                if (moved && !longPressTriggered) {
-                                    change.consume()
-                                    if (boxSelectMode) {
-                                        val curSx = ((change.position.x - latestPanOffset.x) / latestZoomScale) / baseScale
-                                        val curSy = ((change.position.y - latestPanOffset.y) / latestZoomScale) / baseScale
-                                        selectionBoxEnd = Offset(curSx, curSy)
-                                    } else if (draggingIndices.isNotEmpty()) {
-                                        if (latestSelectedIndices != draggingIndices) onSelectedIndicesChange(draggingIndices)
-                                        val dxMm = ((delta.x / latestZoomScale) / baseScale).toDouble()
-                                        val dyMm = ((delta.y / latestZoomScale) / baseScale).toDouble()
+                                val gap = currentCfg.partSpacing.coerceAtLeast(1.0)
+                                val snapThreshold = 4.5
+                                var snappedPt: Pair<Double, Double>? = null
 
-                                        val mut = latestPlacedParts.toMutableList()
-                                        draggingIndices.forEach { idx ->
-                                            if (idx in mut.indices) {
-                                                val p = mut[idx]
-                                                mut[idx] = p.copy(
-                                                    x = (p.x + dxMm).coerceIn(0.0, sW.toDouble()),
-                                                    y = (p.y + dyMm).coerceIn(0.0, sH.toDouble())
-                                                )
-                                            }
+                                if (draggingIndices.size == 1 && movingBounds.isNotEmpty()) {
+                                    val mIdx = draggingIndices.first()
+                                    val mb0 = movingBounds.first()
+                                    val cx1 = mb0[0] + effDx; val cy1 = mb0[1] + effDy
+                                    val cx2 = mb0[2] + effDx; val cy2 = mb0[3] + effDy
+
+                                    var bestSnapX = 0.0; var minDistX = snapThreshold
+                                    var bestSnapY = 0.0; var minDistY = snapThreshold
+
+                                    initialListSnapshot.forEachIndexed { oIdx, op ->
+                                        if (oIdx != mIdx && !op.isGridCut) {
+                                            val ob = getPartBoundsMm(op)
+                                            val dLeft = (ob[2] + gap) - cx1
+                                            if (abs(dLeft) < minDistX) { minDistX = abs(dLeft); bestSnapX = dLeft }
+                                            val dRight = (ob[0] - gap) - cx2
+                                            if (abs(dRight) < minDistX) { minDistX = abs(dRight); bestSnapX = dRight }
+                                            val dAlignL = ob[0] - cx1
+                                            if (abs(dAlignL) < minDistX) { minDistX = abs(dAlignL); bestSnapX = dAlignL }
+
+                                            val dTop = (ob[3] + gap) - cy1
+                                            if (abs(dTop) < minDistY) { minDistY = abs(dTop); bestSnapY = dTop }
+                                            val dBottom = (ob[1] - gap) - cy2
+                                            if (abs(dBottom) < minDistY) { minDistY = abs(dBottom); bestSnapY = dBottom }
+                                            val dAlignT = ob[1] - cy1
+                                            if (abs(dAlignT) < minDistY) { minDistY = abs(dAlignT); bestSnapY = dAlignT }
                                         }
-
-                                        val overlappingNow = hasCollisionOrUnder1Mm(mut, draggingIndices)
-                                        isDraggingOverlapping = overlappingNow
-
-                                        if (!overlappingNow && draggingIndices.size == 1) {
-                                            val singleIdx = draggingIndices.first()
-                                            val cur = mut[singleIdx]
-                                            val curBounds = getPartBoundsMm(cur)
-                                            val snapDist = 10.0 / latestZoomScale
-                                            val margin = currentCfg.edgeMargin
-                                            val gap = maxOf(currentCfg.partSpacing, 1.0)
-                                            var snappedX: Double? = null
-                                            var snappedY: Double? = null
-                                            var adjX = 0.0
-                                            var adjY = 0.0
-
-                                            val targetLeft = mutableListOf(margin)
-                                            val targetRight = mutableListOf(sW - margin)
-                                            val targetTop = mutableListOf(margin)
-                                            val targetBottom = mutableListOf(sH - margin)
-
-                                            mut.forEachIndexed { idx, other ->
-                                                if (idx != singleIdx && !other.isGridCut) {
-                                                    val ob = getPartBoundsMm(other)
-                                                    targetLeft.add(ob[2] + gap); targetLeft.add(ob[0])
-                                                    targetRight.add(ob[0] - gap); targetRight.add(ob[2])
-                                                    targetTop.add(ob[3] + gap); targetTop.add(ob[1])
-                                                    targetBottom.add(ob[1] - gap); targetBottom.add(ob[3])
-                                                }
-                                            }
-
-                                            for (tx in targetLeft) if (abs(curBounds[0] - tx) < snapDist) { adjX = tx - curBounds[0]; snappedX = tx; break }
-                                            if (snappedX == null) for (tx in targetRight) if (abs(curBounds[2] - tx) < snapDist) { adjX = tx - curBounds[2]; snappedX = tx; break }
-                                            for (ty in targetTop) if (abs(curBounds[1] - ty) < snapDist) { adjY = ty - curBounds[1]; snappedY = ty; break }
-                                            if (snappedY == null) for (ty in targetBottom) if (abs(curBounds[3] - ty) < snapDist) { adjY = ty - curBounds[3]; snappedY = ty; break }
-
-                                            if (snappedX != null || snappedY != null) {
-                                                val snappedCand = mut.toMutableList().apply {
-                                                    this[singleIdx] = cur.copy(x = cur.x + adjX, y = cur.y + adjY)
-                                                }
-                                                if (!hasCollisionOrUnder1Mm(snappedCand, draggingIndices)) {
-                                                    mut[singleIdx] = snappedCand[singleIdx]
-                                                    val fb = getPartBoundsMm(mut[singleIdx])
-                                                    snapTargetMm = Offset(
-                                                        (snappedX ?: ((fb[0] + fb[2]) / 2.0)).toFloat(),
-                                                        (snappedY ?: ((fb[1] + fb[3]) / 2.0)).toFloat()
-                                                    )
-                                                } else {
-                                                    snapTargetMm = null
-                                                }
-                                            } else {
-                                                snapTargetMm = null
-                                            }
-                                        } else {
-                                            snapTargetMm = null
-                                        }
-                                        onPlacedPartsChange(mut)
-                                    } else if (latestZoomScale > 1f) {
-                                        onPanOffsetChange(latestPanOffset + delta)
+                                    }
+                                    if (bestSnapX != 0.0 || bestSnapY != 0.0) {
+                                        effDx += bestSnapX
+                                        effDy += bestSnapY
+                                        snappedPt = (mb0[0] + effDx) to (mb0[1] + effDy)
                                     }
                                 }
+
+                                snapTargetMm = snappedPt
+                                val updated = initialListSnapshot.mapIndexed { idx, p ->
+                                    if (idx in draggingIndices) p.copy(x = p.x + effDx, y = p.y + effDy) else p
+                                }
+                                isDraggingOverlapping = hasCollisionOrUnder1Mm(updated, draggingIndices)
+                                onPlacedPartsChange(updated)
                             }
-                        } while (event.changes.any { it.pressed })
+                        } else if (boxSelectMode && selectionBoxStart != null) {
+                            moved = true
+                            selectionBoxEnd = Offset(curSheetX, curSheetY)
+                        } else {
+                            if (hypot(curPos.x - startPos.x, curPos.y - startPos.y) > 8f) moved = true
+                            val pan = change.position - change.previousPosition
+                            onPanOffsetChange(Offset(latestPanOffset.x + pan.x, latestPanOffset.y + pan.y))
+                        }
+                        // === END БЛОК 6 ===
+
+
 
 
                                 // === БЛОК 7: ЗАВЕРШЕНИЕ ЖЕСТА (ОТПУСКАНИЕ ПАЛЬЦА, РАМКА И КЛИК / ДВОЙНОЙ ТАП НА ДЕТАЛЬ) ===
