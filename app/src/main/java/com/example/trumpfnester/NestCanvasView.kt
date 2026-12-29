@@ -33,7 +33,7 @@ import androidx.compose.ui.unit.dp
 import java.util.Locale
 import kotlin.math.*
 
-// === БЛОК 1: ТОЧНЫЙ РАСЧЁТ ГАБАРИТОВ ДЕТАЛИ С УЧЁТОМ ПОВОРОТА И ЗЕРКАЛА ===
+// === БЛОК 1: ТОЧНЫЙ РАСЧЁТ ГАБАРИТОВ ДЕТАЛИ С УЧЁТОМ ПОВОРОТА, ЗЕРКАЛА И НАПРАВЛЕНИЯ ДУГ ===
 fun getPartBoundsMm(placed: PlacedPart): DoubleArray {
     val rad = Math.toRadians(placed.rotationAngle)
     val cosA = cos(rad)
@@ -72,9 +72,14 @@ fun getPartBoundsMm(placed: PlacedPart): DoubleArray {
                             addPt(e.center.x + e.radius * cos(a), e.center.y + e.radius * sin(a))
                         }
                     } else {
-                        val sweep = ((e.endAngleDeg - e.startAngleDeg + 360.0) % 360.0)
+                        val sweep = if (e.isClockwise) {
+                            ((e.startAngleDeg - e.endAngleDeg + 360.0) % 360.0)
+                        } else {
+                            ((e.endAngleDeg - e.startAngleDeg + 360.0) % 360.0)
+                        }
+                        val dir = if (e.isClockwise) -1.0 else 1.0
                         for (k in 0..12) {
-                            val a = Math.toRadians(e.startAngleDeg + sweep * k / 12.0)
+                            val a = Math.toRadians(e.startAngleDeg + dir * sweep * k / 12.0)
                             addPt(e.center.x + e.radius * cos(a), e.center.y + e.radius * sin(a))
                         }
                     }
@@ -92,8 +97,6 @@ fun getPartBoundsMm(placed: PlacedPart): DoubleArray {
     return doubleArrayOf(minX, minY, maxX, maxY)
 }
 // === END БЛОК 1 ===
-
-
 
 // === БЛОК 2: ПАНЕЛЬ УПРАВЛЕНИЯ ВЫДЕЛЕННОЙ ДЕТАЛЬЮ (КООРДИНАТЫ, ПОВОРОТ, ЗЕРКАЛО, ОЧЕРЕДЬ) ===
 @Composable
@@ -693,14 +696,21 @@ fun NestCanvasBox(
                                 }
                                 is DxfEntity.Arc -> {
                                     val steps = if (entity.isFullCircle) 24 else 16
-                                    val sweep = if (entity.isFullCircle) 360.0 else ((entity.endAngleDeg - entity.startAngleDeg + 360.0) % 360.0)
+                                    val sweep = if (entity.isFullCircle) {
+                                        360.0
+                                    } else if (entity.isClockwise) {
+                                        ((entity.startAngleDeg - entity.endAngleDeg + 360.0) % 360.0)
+                                    } else {
+                                        ((entity.endAngleDeg - entity.startAngleDeg + 360.0) % 360.0)
+                                    }
+                                    val dir = if (!entity.isFullCircle && entity.isClockwise) -1.0 else 1.0
                                     val p0 = trMm(
                                         entity.center.x + entity.radius * cos(Math.toRadians(entity.startAngleDeg)),
                                         entity.center.y + entity.radius * sin(Math.toRadians(entity.startAngleDeg))
                                     )
                                     targetPath.moveTo(p0.x, p0.y)
                                     for (st in 1..steps) {
-                                        val a = Math.toRadians(entity.startAngleDeg + sweep * st / steps)
+                                        val a = Math.toRadians(entity.startAngleDeg + dir * sweep * st / steps)
                                         val pt = trMm(entity.center.x + entity.radius * cos(a), entity.center.y + entity.radius * sin(a))
                                         targetPath.lineTo(pt.x, pt.y)
                                     }
@@ -711,6 +721,7 @@ fun NestCanvasBox(
                 }
                 listOf(outerP, holeP, engraveP, gridP)
             }
+
             Canvas(
                 modifier = Modifier
                     .fillMaxSize()
@@ -761,7 +772,7 @@ fun NestCanvasBox(
 
                 val baseSwMm = (1.7f / zoomScale) / scale.coerceAtLeast(0.01f)
                 val gridDashMm = PathEffect.dashPathEffect(floatArrayOf((14f / zoomScale) / scale, (8f / zoomScale) / scale))
-                
+
                 drawContext.canvas.save()
                 drawContext.canvas.scale(scale, scale)
                 drawPath(cachedSheetPaths[0], Color(0xFF10B981), style = Stroke(width = baseSwMm))
@@ -794,13 +805,20 @@ fun NestCanvasBox(
                                     is DxfEntity.Line -> drawLine(strokeColor, transform(entity.start.x, entity.start.y), transform(entity.end.x, entity.end.y), sw)
                                     is DxfEntity.Arc -> {
                                         val steps = if (entity.isFullCircle) 24 else 16
-                                        val sweep = if (entity.isFullCircle) 360.0 else ((entity.endAngleDeg - entity.startAngleDeg + 360.0) % 360.0)
+                                        val sweep = if (entity.isFullCircle) {
+                                            360.0
+                                        } else if (entity.isClockwise) {
+                                            ((entity.startAngleDeg - entity.endAngleDeg + 360.0) % 360.0)
+                                        } else {
+                                            ((entity.endAngleDeg - entity.startAngleDeg + 360.0) % 360.0)
+                                        }
+                                        val dir = if (!entity.isFullCircle && entity.isClockwise) -1.0 else 1.0
                                         var prevPt = transform(
                                             entity.center.x + entity.radius * cos(Math.toRadians(entity.startAngleDeg)),
                                             entity.center.y + entity.radius * sin(Math.toRadians(entity.startAngleDeg))
                                         )
                                         for (st in 1..steps) {
-                                            val a = Math.toRadians(entity.startAngleDeg + sweep * st / steps)
+                                            val a = Math.toRadians(entity.startAngleDeg + dir * sweep * st / steps)
                                             val nextPt = transform(entity.center.x + entity.radius * cos(a), entity.center.y + entity.radius * sin(a))
                                             drawLine(strokeColor, prevPt, nextPt, sw)
                                             prevPt = nextPt
