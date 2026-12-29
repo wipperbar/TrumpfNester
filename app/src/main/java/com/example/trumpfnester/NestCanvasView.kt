@@ -849,29 +849,84 @@ fun NestCanvasBox(
                         // === END БЛОК 8 ===
 
                         
-                        // === БЛОК 9: ОТРИСОВКА ВРЕЗОК, МИКРОПЕРЕМЫЧЕК, ТРАЕКТОРИИ РЕЗКИ И МАГНИТА ===
+                        // === БЛОК 9: ОТРИСОВКА ВРЕЗОК (ПО ПРЯМОЙ И ПО ДУГЕ В СЕРЕДИНУ ГРАНИ), ПЕРЕМЫЧЕК, ТРАЕКТОРИИ И МАГНИТА ===
                         if (showLeadIns && !placed.isGridCut && !contour.isEngraving && contour.entities.isNotEmpty()) {
                             val first = contour.entities.first()
-                            val startPt = first.start
-                            val leadLen = if (contour.isHole) currentCfg.holeLeadInLength else currentCfg.outerLeadInLength
-                            val piercePt = if (first is DxfEntity.Arc && first.isFullCircle) {
-                                val pr = if (contour.isHole) (first.radius - leadLen).coerceAtLeast(0.4) else (first.radius + leadLen)
-                                Point2D(first.center.x + pr, first.center.y)
+                            val rawLeadLen = if (contour.isHole) currentCfg.holeLeadInLength else currentCfg.outerLeadInLength
+                            val leadSw = (2.2f / zoomScale).coerceAtLeast(1f)
+                            val dotR = (3.5f / zoomScale).coerceAtLeast(1.5f)
+
+                            if (first is DxfEntity.Arc && first.isFullCircle) {
+                                val isMicroThickHole = contour.isHole && currentCfg.thickness >= 6.0 && (first.radius * 2.0) < currentCfg.thickness
+                                val effLead = if (isMicroThickHole) first.radius else rawLeadLen.coerceAtMost(first.radius * 0.85)
+                                val pr = if (contour.isHole) (first.radius - effLead).coerceAtLeast(0.0) else (first.radius + effLead)
+                                val pStartPx = transform(first.center.x + pr, first.center.y)
+                                val pEndPx = transform(first.center.x + first.radius, first.center.y)
+                                if (currentCfg.arcLeadIn && effLead > 0.3 && !isMicroThickHole) {
+                                    val arcSteps = 10
+                                    val arcR = effLead * 0.5
+                                    val arcCx = first.center.x + (if (contour.isHole) first.radius - arcR else first.radius + arcR)
+                                    val arcCy = first.center.y - arcR
+                                    var prevA = transform(arcCx - arcR, arcCy)
+                                    for (st in 1..arcSteps) {
+                                        val a = Math.toRadians(180.0 - 90.0 * st / arcSteps)
+                                        val nextA = transform(arcCx + arcR * cos(a), arcCy + arcR * sin(a))
+                                        drawLine(Color(0xFF00E5FF), prevA, nextA, strokeWidth = leadSw)
+                                        prevA = nextA
+                                    }
+                                    drawCircle(Color(0xFFFF1744), radius = dotR, center = transform(arcCx - arcR, arcCy))
+                                } else {
+                                    drawLine(Color(0xFF00E5FF), pStartPx, pEndPx, strokeWidth = leadSw)
+                                    drawCircle(Color(0xFFFF1744), radius = dotR, center = pStartPx)
+                                }
                             } else {
                                 var area2 = 0.0
                                 contour.entities.forEach { e -> area2 += (e.start.x * e.end.y - e.end.x * e.start.y) }
                                 val isCcw = area2 >= 0.0
-                                val dx = first.end.x - first.start.x; val dy = first.end.y - first.start.y
-                                val len = hypot(dx, dy).takeIf { it > 1e-4 } ?: 1.0
-                                val outX = (dy / len) * (if (isCcw) 1.0 else -1.0)
-                                val outY = (-dx / len) * (if (isCcw) 1.0 else -1.0)
-                                val sign = if (contour.isHole) -1.0 else 1.0
-                                Point2D(startPt.x + outX * leadLen * sign, startPt.y + outY * leadLen * sign)
+                                val longestLine = contour.entities.filterIsInstance<DxfEntity.Line>()
+                                    .maxByOrNull { hypot(it.end.x - it.start.x, it.end.y - it.start.y) }
+
+                                if (longestLine != null) {
+                                    val dx = longestLine.end.x - longestLine.start.x
+                                    val dy = longestLine.end.y - longestLine.start.y
+                                    val segLen = hypot(dx, dy).coerceAtLeast(1e-4)
+                                    val tx = dx / segLen
+                                    val ty = dy / segLen
+                                    val outX = ty * (if (isCcw) 1.0 else -1.0)
+                                    val outY = -tx * (if (isCcw) 1.0 else -1.0)
+                                    val sideSign = if (contour.isHole) -1.0 else 1.0
+                                    val nx = outX * sideSign
+                                    val ny = outY * sideSign
+
+                                    val entryX = (longestLine.start.x + longestLine.end.x) * 0.5
+                                    val entryY = (longestLine.start.y + longestLine.end.y) * 0.5
+                                    val effLead = rawLeadLen.coerceAtMost(segLen * 0.42).coerceAtLeast(0.4)
+
+                                    if (currentCfg.arcLeadIn && effLead >= 0.6) {
+                                        val rArc = effLead
+                                        val arcCenterX = entryX + nx * rArc
+                                        val arcCenterY = entryY + ny * rArc
+                                        val pPierce = Point2D(arcCenterX - tx * rArc, arcCenterY - ty * rArc)
+                                        val arcSteps = 10
+                                        var prevPt = transform(pPierce.x, pPierce.y)
+                                        for (st in 1..arcSteps) {
+                                            val ang = Math.toRadians(90.0 * st / arcSteps)
+                                            val px = arcCenterX - tx * rArc * cos(ang) - nx * rArc * sin(ang)
+                                            val py = arcCenterY - ty * rArc * cos(ang) - ny * rArc * sin(ang)
+                                            val curPt = transform(px, py)
+                                            drawLine(Color(0xFF00E5FF), prevPt, curPt, strokeWidth = leadSw)
+                                            prevPt = curPt
+                                        }
+                                        drawCircle(Color(0xFFFF1744), radius = dotR, center = transform(pPierce.x, pPierce.y))
+                                    } else {
+                                        val pPierce = Point2D(entryX + nx * effLead, entryY + ny * effLead)
+                                        val pStartPx = transform(pPierce.x, pPierce.y)
+                                        val pEndPx = transform(entryX, entryY)
+                                        drawLine(Color(0xFF00E5FF), pStartPx, pEndPx, strokeWidth = leadSw)
+                                        drawCircle(Color(0xFFFF1744), radius = dotR, center = pStartPx)
+                                    }
+                                }
                             }
-                            val pStartPx = transform(piercePt.x, piercePt.y)
-                            val pEndPx = transform(startPt.x, startPt.y)
-                            drawLine(Color(0xFF00E5FF), pStartPx, pEndPx, strokeWidth = (2.2f / zoomScale).coerceAtLeast(1f))
-                            drawCircle(Color(0xFFFF1744), radius = (3.5f / zoomScale).coerceAtLeast(1.5f), center = pStartPx)
                         }
 
                         if (showMicrojointsOverlay && currentCfg.useMicrojoints && !placed.isGridCut && !contour.isHole && !contour.isEngraving && contour.entities.isNotEmpty()) {
@@ -960,6 +1015,11 @@ fun NestCanvasBox(
             }
         }
     }
+    // === END БЛОК 9 ===
+
+
+
+                        
     // === БЛОК 10: КОМПОНОВКА ХОЛСТА И ПАНЕЛИ ИКОНОК + МЕНЮ СВОЙСТВ ДЕТАЛИ ===
     val isLandscape = androidx.compose.ui.platform.LocalConfiguration.current.orientation == android.content.res.Configuration.ORIENTATION_LANDSCAPE
     val placeBarOnLeft = isFullScreenMode || isLandscape
