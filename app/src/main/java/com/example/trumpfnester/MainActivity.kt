@@ -1479,8 +1479,6 @@ fun NesterScreen(
 
 }
 
-}
-
 // === БЛОК 11: ПРЕВЬЮ ДЕТАЛИ В БИБЛИОТЕКЕ ===
 @Composable
 fun PartPreviewThumbnail(part: DxfPart, modifier: Modifier = Modifier) {
