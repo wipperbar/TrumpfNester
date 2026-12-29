@@ -137,112 +137,17 @@ object TrumpfLstGenerator {
         sb.appendLine("C")
         sb.appendLine("ENDE_LTT_CALLS")
         sb.appendLine("C")
-        // === БЛОК 2: ПОЗИЦИИ ДЕТАЛЕЙ, ТАБЛИЦА МИКРОПЕРЕМЫЧЕК И ГЛАВНАЯ ПРОГРАММА HP ===
-        val hasGrid = gridPlaced.isNotEmpty()
-        sb.appendLine("BEGIN_PARTS_IN_PROGRAM")
-        sb.appendLine("C")
-        sb.appendLine("ZA,MM,23")
-        sb.appendLine("MM,AT,1,  10,1,1,,'Hauptprogrammname'                     ,,'',T")
-        sb.appendLine("MM,AT,1,  20,1,1,,'reserviert'                            ,,'',T")
-        sb.appendLine("MM,AT,1,  30,1,1,,'Teil-Identnummer'                      ,,'',T")
-        sb.appendLine("MM,AT,1,  40,1,1,,'reserviert'                            ,,'',Z")
-        sb.appendLine("MM,AT,1,  50,1,1,,'Geometriefilename'                     ,,'',T")
-        sb.appendLine("MM,AT,1,  60,1,1,,'Anzahl'                                ,,'',Z")
-        sb.appendLine("MM,AT,1,  70,1,1,,'Geometriefilename (einf.Darstl)'       ,,'',T")
-        sb.appendLine("MM,AT,1,  80,1,1,,'Bearbeitungszeit'                      ,,'min',Z")
-        sb.appendLine("MM,AT,1,  90,1,1,,'Flaeche'                               ,,'mm2',Z")
-        sb.appendLine("MM,AT,1, 100,1,1,,'ToPs-Zeichnungskunde'                  ,,'',T")
-        sb.appendLine("MM,AT,1, 110,1,1,,'ToPs-Teile-Nummerierung'               ,,'',T")
-        sb.appendLine("MM,AT,1, 120,1,1,,'ToPs-Zeichnungsname'                   ,,'',T")
-        sb.appendLine("MM,AT,1, 130,1,1,,'Abmessung X'                           ,,'mm',Z")
-        sb.appendLine("MM,AT,1, 140,1,1,,'Abmessung Y'                           ,,'mm',Z")
-        sb.appendLine("MM,AT,1, 170,1,1,,'Verbuchungsteil'                       ,,'Bool',Z")
-        sb.appendLine("MM,AT,1, 180,1,1,,'Offset X (Urspr. zu Schwerpkt.)'       ,,'mm',Z")
-        sb.appendLine("MM,AT,1, 190,1,1,,'Offset Y (Urspr. zu Schwerpkt.)'       ,,'mm',Z")
-        sb.appendLine("MM,AT,1, 200,1,1,,'Bearbeitungszeit PierceLine'           ,,'min',Z")
-        sb.appendLine("MM,AT,1, 210,1,1,,'Schneidlaenge'                          ,,'mm',Z")
-        sb.appendLine("MM,AT,1, 240,1,1,,'Part Type Index'                       ,,'',Z")
-        sb.appendLine("MM,AT,1, 250,1,1,,'AmountMirroredParts'                   ,,'',Z")
-        sb.appendLine("MM,AT,1, 260,1,1,,'Part Angle In File'                    ,,'deg',Z")
-        sb.appendLine("MM,AT,1, 500,1,1,,'TRUMPF-Kennung'                        ,,'',Z")
-        sb.appendLine("C")
-        sb.appendLine("ZA,DA,${uniqueParts.size + (if (hasGrid) 1 else 0)}")
-        if (hasGrid) {
-            sb.appendLine("DA,'$cleanMainName','0','',0,'${cleanMainName}_1.TAF',1,'@GRID_1',0.00,${f2(config.sheetWidth * config.sheetHeight)},'','0','',${f3(config.sheetWidth)},${f3(config.sheetHeight)},0,${f3(config.sheetWidth / 2.0)},${f3(config.sheetHeight / 2.0)},0.00,0.00,0,0,0.00,1")
-        }
-        uniqueParts.forEach { uPart ->
-            val pIdx = partIndexMap[uPart.name] ?: 101
-            val safePartName = uPart.name.replace(Regex("[^A-Za-z0-9_.-]"), "_").ifEmpty { "PART_$pIdx" }
-            val cnt = realPlaced.count { it.part.name == uPart.name }
-            val area = uPart.width * uPart.height
-            val perim = (uPart.width + uPart.height) * 2.0
-            sb.appendLine("DA,'$cleanMainName','0','',0,'$safePartName.gmt',$cnt,'$safePartName',0.10,${f2(area)},'','$pIdx','',${f3(uPart.width)},${f3(uPart.height)},1,${f3(uPart.width / 2.0)},${f3(uPart.height / 2.0)},0.10,${f2(perim)},$pIdx,0,0.00,1")
-        }
-        sb.appendLine("C")
-        sb.appendLine("ENDE_PARTS_IN_PROGRAM")
-        sb.appendLine("C")
 
-        sb.appendLine("BEGIN_PARTS_IN_PROGRAM_POS")
-        sb.appendLine("C")
-        sb.appendLine("ZA,MM,19")
-        sb.appendLine("MM,AT,1,  10,1,1,,'laufende Nummer gefertigtes Teil'      ,,'',Z")
-        sb.appendLine("MM,AT,1,  20,1,1,,'Hauptprogrammname'                     ,,'',T")
-        sb.appendLine("MM,AT,1,  30,1,1,,'Teil-Identnummer'                      ,,'',T")
-        sb.appendLine("MM,AT,1,  60,1,1,,'Position X-Koordinate'                 ,,'mm',Z")
-        sb.appendLine("MM,AT,1,  70,1,1,,'Position Y-Koordinate'                 ,,'mm',Z")
-        sb.appendLine("MM,AT,1,  80,1,1,,'Abmessung in X'                        ,,'mm',Z")
-        sb.appendLine("MM,AT,1,  90,1,1,,'Abmessung in Y'                        ,,'mm',Z")
-        sb.appendLine("MM,AT,1, 100,1,1,,'Winkellage'                            ,,'deg',Z")
-        sb.appendLine("MM,AT,1, 150,1,1,,'X-Koordinate Schwerpunkt'              ,,'mm',Z")
-        sb.appendLine("MM,AT,1, 160,1,1,,'Y-Koordinate Schwerpunkt'              ,,'mm',Z")
-        sb.appendLine("MM,AT,1, 190,1,1,,'Entnahmenummer'                        ,,'',Z")
-        sb.appendLine("MM,AT,1, 200,1,1,,'Referenzteil'                          ,,'',Z")
-        sb.appendLine("MM,AT,1, 210,1,1,,'Name der PartUnloadData-Tabelle'       ,,'',T")
-        sb.appendLine("MM,AT,1, 220,1,1,,'Name der PartPalettData-Tabelle'       ,,'',T")
-        sb.appendLine("MM,AT,1, 240,1,1,,'Klassifizierung'                       ,,'',Z")
-        sb.appendLine("MM,AT,1, 250,1,1,,'reserviert'                            ,,'',T")
-        sb.appendLine("MM,AT,1, 320,1,1,,'Part Type Index'                       ,,'',Z")
-        sb.appendLine("MM,AT,1, 330,1,1,,'Mirrored At Y'                         ,,'Bool',Z")
-        sb.appendLine("MM,AT,1, 500,1,1,,'TRUMPF-Kennung'                        ,,'',Z")
-        sb.appendLine("C")
-        sb.appendLine("ZA,DA,${realPlaced.size + (if (hasGrid) 1 else 0)}")
-        realPlaced.forEachIndexed { idx, p ->
-            val pIdx = partIndexMap[p.part.name] ?: 101
-            val rot90 = ((p.rotationAngle.roundToInt() % 180) + 180) % 180 == 90
-            val fw = if (rot90) p.part.height else p.part.width
-            val fh = if (rot90) p.part.width else p.part.height
-            val trumpfY = (config.sheetHeight - p.y - fh).coerceAtLeast(0.0)
-            sb.appendLine("DA,${idx + 1},'$cleanMainName','',${f2(p.x)},${f2(trumpfY)},${f2(fw)},${f2(fh)},${f2(p.rotationAngle)},${f2(p.x + fw / 2.0)},${f2(trumpfY + fh / 2.0)},0,0,'','',1,'$pIdx',$pIdx,${if (p.mirrorY) 1 else 0},1")
-        }
-        if (hasGrid) {
-            sb.appendLine("DA,${realPlaced.size + 1},'$cleanMainName','',0.00,0.00,${f2(config.sheetWidth)},${f2(config.sheetHeight)},0.00,${f2(config.sheetWidth / 2.0)},${f2(config.sheetHeight / 2.0)},1,1,'','PAPA-1',5,'0',0,0,1")
-        }
-        sb.appendLine("C")
-        sb.appendLine("ENDE_PARTS_IN_PROGRAM_POS")
-        sb.appendLine("C")
-
-        val mjW = f2(config.microjointWidthMm.coerceIn(0.1, 5.0))
-        sb.appendLine("BEGIN_MICROJOINT")
-        sb.appendLine("C")
-        sb.appendLine("ZA,MM,12")
-        sb.appendLine("MM,AT,1,  10,1,1,,'Tabellenidentifikator'                 ,,'',T")
-        sb.appendLine("MM,AT,1, 100,1,1,,'programmierte Microjoints aktiv'       ,,'Bool',Z")
-        sb.appendLine("MM,AT,1, 110,1,1,,'automatische Microjoints aktiv'        ,,'Bool',Z")
-        sb.appendLine("MM,AT,1, 120,1,1,,'Microjointbreite kleine Kontur'        ,,'mm',Z")
-        sb.appendLine("MM,AT,1, 130,1,1,,'Microjointbreite mittlere Kontur'      ,,'mm',Z")
-        sb.appendLine("MM,AT,1, 140,1,1,,'Microjointbreite grosse Kontur'        ,,'mm',Z")
-        sb.appendLine("MM,AT,1, 150,1,1,,'Konturausdehn. min X auto. MJ'         ,,'mm',Z")
-        sb.appendLine("MM,AT,1, 160,1,1,,'Konturausdehn. max X autom. MJ'        ,,'mm',Z")
-        sb.appendLine("MM,AT,1, 170,1,1,,'Konturausdehn. min Y autom. MJ'        ,,'mm',Z")
-        sb.appendLine("MM,AT,1, 180,1,1,,'Konturausdehn. max Y autom. MJ'        ,,'mm',Z")
-        sb.appendLine("MM,AT,1, 190,1,1,,'Einstechart nach Microjoint'           ,,'',Z")
-        sb.appendLine("MM,AT,1, 500,1,1,,'TRUMPF-Kennung'                        ,,'',Z")
-        sb.appendLine("C")
-        sb.appendLine("ZA,DA,1")
-        sb.appendLine("DA,'MIJO-1',${if (config.useMicrojoints) 1 else 0},0,$mjW,$mjW,$mjW,-1.00,-1.00,-1.00,-1.00,11,1")
-        sb.appendLine("C")
-        sb.appendLine("ENDE_MICROJOINT")
-        sb.appendLine("C")
+    // === БЛОК 2: ГЛАВНАЯ ПРОГРАММА (HP) С ОСТАНОВОМ M01 И ВСТРОЕННОЙ ТАБЛИЦЕЙ LTT ===
+    private fun writeMainProgram(
+        sb: StringBuilder,
+        progName: String,
+        config: SheetConfig,
+        orderedParts: List<PlacedPart>,
+        subprogramMap: Map<PartTemplateKey, Pair<String, Int>>
+    ) {
+        fun f2(v: Double) = String.format(Locale.US, "%.2f", v)
+        fun f3(v: Double) = String.format(Locale.US, "%.3f", v)
 
         sb.appendLine("BEGIN_PROGRAMM")
         sb.appendLine("C")
@@ -255,77 +160,124 @@ object TrumpfLstGenerator {
         sb.appendLine("MM,AT,1,  60,1,1,,'IncreasingRecordNumberFlag'            ,,'Bool',Z")
         sb.appendLine("MM,AT,1,  70,1,1,,'PartTypeIndex'                         ,,'',Z")
         sb.appendLine("C")
-        sb.appendLine("ZA,DA,${uniqueParts.size + gridPlaced.size + 1}")
 
-        uniqueParts.forEach { uPart ->
-            val subName = subProgNameMap[uPart.name] ?: "SP1PART"
-            val pIdx = partIndexMap[uPart.name] ?: 101
-            writeSubprogram(sb, subName, pIdx, uPart, config, techTable, isGrid = false)
+        val uniqueSubs = subprogramMap.values.toList()
+        sb.appendLine("ZA,DA,${uniqueSubs.size + 1}")
+
+        val techTable = config.getTrumpfTechTable()
+        uniqueSubs.forEach { (subName, pId) ->
+            val templatePlaced = orderedParts.first { makeTemplateKey(it) == subprogramMap.entries.first { e -> e.value.first == subName }.key }
+            writeSubprogram(sb, subName, pId, templatePlaced.part, config, techTable, templatePlaced.isGridCut)
         }
 
-        gridPlaced.forEachIndexed { gIdx, gPart ->
-            val subName = "SP${uniqueParts.size + gIdx + 1}$cleanMainName".take(20)
-            writeSubprogram(sb, subName, 201 + gIdx * 2, gPart.part, config, techTable, isGrid = true)
-        }
-
-        sb.appendLine("DA,'$cleanMainName','HP','',${f2(estMin)},'LST',1,0")
+        val stats = CuttingCalculator.calculate(config, orderedParts)
+        sb.appendLine("DA,'$progName','HP','',${f2(stats.estimatedMinutes)},'LST',1,0")
         sb.appendLine("START_TEXT")
-        var hn = 10
-        fun nextHN(): String { val cur = "N$hn"; hn += 10; return cur }
+        var n = 10
+        fun nextN(): String { val cur = "N$n"; n += 10; return cur }
 
-        sb.appendLine("${nextHN()} MSG(\"MAIN_PROGRAM,$cleanMainName\")")
-        sb.appendLine("${nextHN()} MSG(\"AUTHOR: VASILIY TRUMPF - TRULASER 3030\")")
-        sb.appendLine("${nextHN()} MSG(\"SHEET ${f2(sheetHdrThick)} X ${f2(config.sheetWidth)} X ${f2(config.sheetHeight)} \")")
-        sb.appendLine("${nextHN()};(DATE: $dateStr TIME: $timeStr)")
-        sb.appendLine("${nextHN()}G71;METRIC_UNITS_MM")
-        sb.appendLine("${nextHN()}F141000;MAX_RAPID_FEED")
-        if (config.useMicrojoints) sb.appendLine("${nextHN()}TC_MICROJOINT(\"MIJO-1\");ENABLE_MICROJOINTS")
-        if (config.prePierceAll) sb.appendLine("${nextHN()}TC_PCS_PIERCE;PRE_PIERCE_ALL_HOLES")
-        sb.appendLine("${nextHN()}TC_POS_LEVEL(${String.format(Locale.US, "%.1f", config.posLevel)});HEAD_Z_HEIGHT_MM")
-        sb.appendLine("${nextHN()}TC_SHEET_TECH(\"SHT-1\");SHEET_SIZE_AND_THICKNESS")
-        if (config.autoLoadSheet) sb.appendLine("${nextHN()}TC_SHEET_LOAD(\"SHL-1\");AUTO_LOAD_AND_MEASURE")
-        sb.appendLine("${nextHN()};GOTOF ENTRY_LASER")
+        val nowDate = SimpleDateFormat("dd.MM.yyyy", Locale.US).format(Date())
+        val nowTime = SimpleDateFormat("HH:mm:ss", Locale.US).format(Date())
+        sb.appendLine("${nextN()} MSG(\"MAIN_PROGRAM,$progName\")")
+        sb.appendLine("${nextN()} MSG(\"AUTHOR: VASILIY TRUMPF - TRULASER 3030\")")
+        sb.appendLine("${nextN()} MSG(\"SHEET ${f2(config.getSheetHeaderThickness())} X ${f2(config.sheetWidth)} X ${f2(config.sheetHeight)} \")")
+        sb.appendLine("${nextN()};(DATE: $nowDate TIME: $nowTime)")
+        sb.appendLine("${nextN()}G71;METRIC_UNITS_MM")
+        sb.appendLine("${nextN()}F141000;MAX_RAPID_FEED")
+        if (config.useMicrojoints) {
+            sb.appendLine("${nextN()}TC_MICROJOINT(\"MIJO-1\");ENABLE_MICROJOINTS")
+        }
+        if (config.prePierceAll) {
+            sb.appendLine("${nextN()}TC_PCS_PIERCE;PRE_PIERCE_ALL_HOLES")
+        }
+        sb.appendLine("${nextN()}TC_POS_LEVEL(${String.format(Locale.US, "%.1f", config.posLevel)});HEAD_Z_HEIGHT_MM")
+        sb.appendLine("${nextN()}TC_SHEET_TECH(\"SHT-1\");SHEET_SIZE_AND_THICKNESS")
+        if (config.autoLoadSheet) {
+            sb.appendLine("${nextN()}TC_SHEET_LOAD(\"SHL-1\");AUTO_LOAD_AND_MEASURE")
+        }
+        sb.appendLine("${nextN()};GOTOF ENTRY_LASER")
 
-        realPlaced.forEachIndexed { idx, placed ->
-            val subName = subProgNameMap[placed.part.name] ?: "SP1PART"
-            val pIdx = partIndexMap[placed.part.name] ?: 101
-            val rot90 = ((placed.rotationAngle.roundToInt() % 180) + 180) % 180 == 90
-            val fh = if (rot90) placed.part.width else placed.part.height
-            val trumpfY = (config.sheetHeight - placed.y - fh).coerceAtLeast(0.0)
+        var realInstanceCounter = 0
+        orderedParts.forEachIndexed { idx, placed ->
+            val key = makeTemplateKey(placed)
+            val (subName, partId) = subprogramMap[key] ?: return@forEachIndexed
+            val b = getPartBoundsMm(placed)
+            val xRef = b[0]
+            val yRef = (config.sheetHeight - b[3]).coerceAtLeast(0.0)
 
-            sb.appendLine("${nextHN()};ENTRY_LASER:")
-            sb.appendLine("${nextHN()};(PART_ID:$pIdx INSTANCE:${idx + 1})")
-            sb.appendLine("${nextHN()}X${f3(placed.x)}Y${f3(trumpfY)}")
-            if (placed.mirrorX) sb.appendLine("${nextHN()}MIRROR X")
-            if (placed.mirrorY) sb.appendLine("${nextHN()}MIRROR Y")
-            if (placed.rotationAngle != 0.0) sb.appendLine("${nextHN()}ROT RPL=${f2(placed.rotationAngle)}")
-            sb.appendLine("${nextHN()}$subName")
-            if (placed.rotationAngle != 0.0) sb.appendLine("${nextHN()}ROT")
-            if (placed.mirrorX || placed.mirrorY) sb.appendLine("${nextHN()}MIRROR")
-            sb.appendLine("${nextHN()}TC_PART_END(${idx + 1})")
+            sb.appendLine("${nextN()};ENTRY_LASER:")
+            sb.appendLine("${nextN()};(PART_ID:$partId INSTANCE:${idx + 1})")
+            sb.appendLine("${nextN()}X${f3(xRef)}Y${f3(yRef)}")
+            if (abs(placed.rotationAngle) > 0.01) {
+                sb.appendLine("${nextN()}ROT RPL=${f2(placed.rotationAngle)};ROTATE_PART_DEG")
+            }
+            sb.appendLine("${nextN()}$subName")
+            if (abs(placed.rotationAngle) > 0.01) {
+                sb.appendLine("${nextN()}ROT RPL=0")
+            }
+            sb.appendLine("${nextN()}TC_PART_END(${idx + 1})")
+            if (!placed.isGridCut) {
+                realInstanceCounter++
+                if (realInstanceCounter == 1 && config.optionalStopFirstPart && orderedParts.count { !it.isGridCut } > 1) {
+                    sb.appendLine("${nextN()}M01;OPTIONAL_STOP_FIRST_PART_CHECK")
+                }
+            }
         }
 
-        gridPlaced.forEachIndexed { gIdx, gPart ->
-            val subName = "SP${uniqueParts.size + gIdx + 1}$cleanMainName".take(20)
-            val trumpfY = (config.sheetHeight - gPart.y - gPart.part.height).coerceAtLeast(0.0)
-            sb.appendLine("${nextHN()};ENTRY_LASER:")
-            sb.appendLine("${nextHN()};(PART_ID:${201 + gIdx * 2} INSTANCE:1)")
-            sb.appendLine("${nextHN()}X${f3(gPart.x)}Y${f3(trumpfY)}")
-            sb.appendLine("${nextHN()}$subName")
-        }
-
-        sb.appendLine("${nextHN()}TC_LASER_OFF(2)")
-        sb.appendLine("${nextHN()}TC_PART_END(-1)")
-        sb.appendLine("${nextHN()}M30")
+        sb.appendLine("${nextN()}TC_LASER_OFF(2)")
+        sb.appendLine("${nextN()}TC_PART_END(-1)")
+        sb.appendLine("${nextN()}M30")
         sb.appendLine("STOP_TEXT")
         sb.appendLine("C")
         sb.appendLine("ENDE_PROGRAMM")
         sb.appendLine("C")
+        writeEmbeddedLttTable(sb, config, techTable)
         sb.appendLine("ED")
-        return sb.toString()
     }
 
-    // === БЛОК 3: ПОДПРОГРАММА ДЕТАЛИ (ОБХОД ПО/ПРОТИВ ЧАСОВОЙ, СТУПЕНЧАТАЯ ВРЕЗКА И МИКРОПЕРЕМЫЧКИ) ===
+    private fun writeEmbeddedLttTable(sb: StringBuilder, config: SheetConfig, techTable: String) {
+        val matCode = if (config.metalType == MetalType.BLACK_STEEL) "St37-30" else "1.4301"
+        val stdCode = if (config.metalType == MetalType.BLACK_STEEL) "1.0038" else "1.4301"
+        val gasCode = if (config.metalType == MetalType.BLACK_STEEL) 1 else 2
+        val kerfVal = String.format(Locale.US, "%.2f", config.getKerfWidthMm())
+        val thickVal = String.format(Locale.US, "%.2f", config.thickness)
+        val speedVal = when {
+            config.thickness <= 1.5 -> "8.2"
+            config.thickness <= 3.0 -> "5.0"
+            config.thickness <= 6.0 -> "2.4"
+            else -> "1.2"
+        }
+        val gasPress = if (config.metalType == MetalType.BLACK_STEEL) "0.6" else "14.0"
+
+        sb.appendLine("BEGIN_LTT_STAMM")
+        sb.appendLine("C")
+        sb.appendLine("ZA,MM,16")
+        sb.appendLine("MM,AT,1,10,1,1,,'LT_ALL_TAB_NAME',,'',T")
+        sb.appendLine("MM,AT,1,80,1,1,,'LT_ALL_MASCH_TYP',,'',T")
+        sb.appendLine("MM,AT,1,90,1,1,,'LT_ALL_LASER_LSTG',,'W',Z")
+        sb.appendLine("MM,AT,1,100,1,1,,'LT_ALL_MATERIAL',,'',T")
+        sb.appendLine("MM,AT,1,110,1,1,,'LT_ALL_MAT_DICKE',,'mm',Z")
+        sb.appendLine("MM,AT,1,220,1,1,,'LT_SCH_GASART',,'',Z")
+        sb.appendLine("MM,AT,1,240,1,1,,'LT_SCH_GR_SPALT',,'mm',Z")
+        sb.appendLine("MM,AT,1,250,1,1,,'LT_SCH_GR_NOR_LSTG',,'W',Z")
+        sb.appendLine("MM,AT,1,270,1,1,,'LT_SCH_GR_NOR_GESCHW',,'m/min',Z")
+        sb.appendLine("MM,AT,1,290,1,1,,'LT_SCH_GR_NOR_GASDRUCK',,'bar',Z")
+        sb.appendLine("MM,AT,1,350,1,1,,'LT_SCH_MI_SPALT',,'mm',Z")
+        sb.appendLine("MM,AT,1,360,1,1,,'LT_SCH_MI_NOR_LSTG',,'W',Z")
+        sb.appendLine("MM,AT,1,380,1,1,,'LT_SCH_MI_NOR_GESCHW',,'m/min',Z")
+        sb.appendLine("MM,AT,1,460,1,1,,'LT_SCH_KL_SPALT',,'mm',Z")
+        sb.appendLine("MM,AT,1,470,1,1,,'LT_SCH_KL_NOR_LSTG',,'W',Z")
+        sb.appendLine("MM,AT,1,2290,1,1,,'LT_MATERIAL_STANDARD',,'',Z")
+        sb.appendLine("C")
+        sb.appendLine("ZA,DA,1")
+        sb.appendLine("DA,'$techTable','TC23',3200,'$matCode',$thickVal,$gasCode,$kerfVal,3000,$speedVal,$gasPress,$kerfVal,2600,$speedVal,$kerfVal,2000,'$stdCode'")
+        sb.appendLine("C")
+        sb.appendLine("ENDE_LTT_STAMM")
+        sb.appendLine("C")
+    }
+    // === END БЛОК 2 ===
+
+    // === БЛОК 3: ПОДПРОГРАММА ДЕТАЛИ (СТАНДАРТ CW/CCW, РЕЖИМЫ 100/200/300, TC_WAIT И МИКРОПЕРЕМЫЧКИ) ===
     private fun writeSubprogram(
         sb: StringBuilder,
         subName: String,
@@ -397,11 +349,11 @@ object TrumpfLstGenerator {
                 return@forEachIndexed
             }
 
-
             val isHole = contour.isHole
             val rawCcw = isContourCcw(contour)
+            // Стандарт TRUMPF: в AUTO наружный контур идёт по часовой (CW), отверстия — против часовой (CCW)
             val needReverse = when (config.contourDirection) {
-                ContourCutDirection.AUTO -> false
+                ContourCutDirection.AUTO -> if (isHole) !rawCcw else rawCcw
                 ContourCutDirection.CLOCKWISE -> rawCcw
                 ContourCutDirection.COUNTER_CLOCKWISE -> !rawCcw
             }
@@ -445,20 +397,26 @@ object TrumpfLstGenerator {
                 curX = piercePt.x; curY = piercePt.y
             }
 
+            val contourSpan = computeContourMaxSpan(workEntities)
+            val baseCutType = when {
+                isGrid -> 100
+                contourSpan < 25.0 -> 300
+                contourSpan < 80.0 -> 200
+                else -> 100
+            }
             val useThickStepLeadIn = !isGrid && (config.arcLeadIn || config.thickness >= 5.0) && leadLen >= 1.5
-            val speedFlag = if (config.sprintLineCut || useThickStepLeadIn) 110 else 100
+            val speedFlag = if (config.sprintLineCut || useThickStepLeadIn) baseCutType + 10 else baseCutType
             val comment = if (config.sprintLineCut || useThickStepLeadIn) ";SprintLine" else ";LTT2"
             sb.appendLine("${nextN()}TC_LASER_ON(9,\"$techTable\",${config.pierceMode.code},$speedFlag)$comment")
 
             if (config.kerfCorrection && !isGrid) {
                 val corrSide = when {
-                    !isHole && isCcw -> "T_RIGHT"
                     !isHole && !isCcw -> "T_LEFT"
-                    isHole && !isCcw -> "T_LEFT"
+                    !isHole && isCcw -> "T_RIGHT"
+                    isHole && isCcw -> "T_LEFT"
                     else -> "T_RIGHT"
                 }
                 sb.appendLine("${nextN()}TC_LASERCORR_ON($corrSide)")
-                sb.appendLine("${nextN()}G01X0.000Y0.000")
             }
 
             val dxLead = startPt.x - curX
@@ -470,7 +428,7 @@ object TrumpfLstGenerator {
                     val ratio1 = ((totalLead - arcR - 0.35) / totalLead).coerceIn(0.4, 0.85)
                     val ratio2 = ((totalLead - arcR) / totalLead).coerceIn(ratio1, 0.92)
                     sb.appendLine("${nextN()}G01X${f3(dxLead * ratio1)}Y${f3(dyLead * ratio1)}")
-                    sb.appendLine("${nextN()}TC_LASER_ON(11,\"$techTable\",0,100);LTT2")
+                    sb.appendLine("${nextN()}TC_LASER_ON(11,\"$techTable\",0,$baseCutType);LTT2")
                     sb.appendLine("${nextN()}G01X${f3(dxLead * (ratio2 - ratio1))}Y${f3(dyLead * (ratio2 - ratio1))}")
                     val remX = dxLead * (1.0 - ratio2)
                     val remY = dyLead * (1.0 - ratio2)
@@ -490,6 +448,12 @@ object TrumpfLstGenerator {
             } else -1
 
             workEntities.forEachIndexed { eIdx, entity ->
+                if (config.cornerCooling && !isGrid && eIdx > 0 && entity is DxfEntity.Line) {
+                    val prevEnt = workEntities[eIdx - 1]
+                    if (prevEnt is DxfEntity.Line && isSharpCorner(prevEnt, entity)) {
+                        sb.appendLine("${nextN()}TC_WAIT(0,0);CORNER_COOLING")
+                    }
+                }
                 val isLastEnt = (eIdx == workEntities.lastIndex)
                 if (applyMj && eIdx == oppIdx && entity is DxfEntity.Line) {
                     val segLen = hypot(entity.end.x - entity.start.x, entity.end.y - entity.start.y)
@@ -542,7 +506,42 @@ object TrumpfLstGenerator {
         sb.appendLine("STOP_TEXT")
     }
     // === END БЛОК 3 ===
-    // === БЛОК 4: ГЕОМЕТРИЧЕСКИЕ ФУНКЦИИ (ОБХОД CW/CCW, СМЕЩЕНИЕ КЕРФА, ВРЕЗКА И ПЕРЕМЫЧКИ) ===
+
+    // === БЛОК 4: ГЕОМЕТРИЧЕСКИЕ ФУНКЦИИ (ОБХОД CW/CCW, УГЛЫ, СМЕЩЕНИЕ КЕРФА И ВРЕЗКА) ===
+    private fun computeContourMaxSpan(entities: List<DxfEntity>): Double {
+        if (entities.isEmpty()) return 100.0
+        var minX = Double.POSITIVE_INFINITY; var minY = Double.POSITIVE_INFINITY
+        var maxX = Double.NEGATIVE_INFINITY; var maxY = Double.NEGATIVE_INFINITY
+        entities.forEach { e ->
+            when (e) {
+                is DxfEntity.Line -> {
+                    minX = minOf(minX, e.start.x, e.end.x); minY = minOf(minY, e.start.y, e.end.y)
+                    maxX = maxOf(maxX, e.start.x, e.end.x); maxY = maxOf(maxY, e.start.y, e.end.y)
+                }
+                is DxfEntity.Arc -> {
+                    if (e.isFullCircle) {
+                        minX = minOf(minX, e.center.x - e.radius); maxX = maxOf(maxX, e.center.x + e.radius)
+                        minY = minOf(minY, e.center.y - e.radius); maxY = maxOf(maxY, e.center.y + e.radius)
+                    } else {
+                        minX = minOf(minX, e.start.x, e.end.x); minY = minOf(minY, e.start.y, e.end.y)
+                        maxX = maxOf(maxX, e.start.x, e.end.x); maxY = maxOf(maxY, e.start.y, e.end.y)
+                    }
+                }
+            }
+        }
+        return if (minX.isFinite()) maxOf(maxX - minX, maxY - minY) else 100.0
+    }
+
+    private fun isSharpCorner(l1: DxfEntity.Line, l2: DxfEntity.Line): Boolean {
+        val v1x = l1.end.x - l1.start.x; val v1y = l1.end.y - l1.start.y
+        val v2x = l2.end.x - l2.start.x; val v2y = l2.end.y - l2.start.y
+        val len1 = hypot(v1x, v1y); val len2 = hypot(v2x, v2y)
+        if (len1 < 0.2 || len2 < 0.2) return false
+        val cosAng = ((v1x * v2x + v1y * v2y) / (len1 * len2)).coerceIn(-1.0, 1.0)
+        val turnAngleDeg = Math.toDegrees(acos(cosAng))
+        return turnAngleDeg > 105.0
+    }
+
     private fun reverseContourEntities(contour: DxfContour): DxfContour {
         val rev = contour.entities.asReversed().map { e ->
             when (e) {
@@ -588,7 +587,9 @@ object TrumpfLstGenerator {
                 if (entity.isFullCircle) {
                     val iRel = entity.center.x - curX
                     val jRel = entity.center.y - curY
-                    sb.appendLine("${nextN()}G03I${f3(iRel)}J${f3(jRel)}")
+                    val iPart = if (abs(iRel) > 0.0005) "I${f3(iRel)}" else ""
+                    val jPart = if (abs(jRel) > 0.0005) "J${f3(jRel)}" else ""
+                    sb.appendLine("${nextN()}G03$iPart$jPart")
                     curX to curY
                 } else {
                     val dx = entity.end.x - curX
@@ -596,7 +597,9 @@ object TrumpfLstGenerator {
                     val iRel = entity.center.x - curX
                     val jRel = entity.center.y - curY
                     val gCode = if (entity.isClockwise) "G02" else "G03"
-                    sb.appendLine("${nextN()}$gCode X${f3(dx)}Y${f3(dy)}I${f3(iRel)}J${f3(jRel)}")
+                    val iPart = if (abs(iRel) > 0.0005) "I${f3(iRel)}" else ""
+                    val jPart = if (abs(jRel) > 0.0005) "J${f3(jRel)}" else ""
+                    sb.appendLine("${nextN()}$gCode" + "X${f3(dx)}Y${f3(dy)}$iPart$jPart")
                     entity.end.x to entity.end.y
                 }
             }
@@ -672,6 +675,8 @@ object TrumpfLstGenerator {
         return bestIdx
     }
     // === END БЛОК 4 ===
+
+  
     // === БЛОК 5: ОБМЕН БЛОКАМИ КОДА С РЕДАКТОРОМ .LST И СОХРАНЕНИЕ ТОЧНОГО РЕГИСТРА ИМЕНИ ===
     fun applySavedFileName(lstText: String, rawFileName: String): String {
         val cleanName = rawFileName.substringBeforeLast(".")
