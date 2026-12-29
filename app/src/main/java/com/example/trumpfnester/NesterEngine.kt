@@ -84,7 +84,7 @@ object NesterEngine {
         val circles: List<CircleMm>
     )
 
-    private fun simplifySegList(segs: List<SegMm>, maxSegs: Int = 36): List<SegMm> {
+    private fun simplifySegList(segs: List<SegMm>, maxSegs: Int = 48): List<SegMm> {
         if (segs.size <= maxSegs) return segs
         val step = (segs.size.toDouble() / maxSegs).coerceAtLeast(1.0)
         val out = mutableListOf<SegMm>()
@@ -108,8 +108,10 @@ object NesterEngine {
         val rad = Math.toRadians(rotDeg)
         val cosA = cos(rad)
         val sinA = sin(rad)
-        fun rotPt(lx: Double, ly: Double): Pair<Double, Double> =
-            (lx * cosA - ly * sinA) to (lx * sinA + ly * cosA)
+        fun rotPt(lx: Double, ly: Double): Pair<Double, Double> {
+            val sy = part.height - ly
+            return (lx * cosA - sy * sinA) to (lx * sinA + sy * cosA)
+        }
 
         fun contourToSegs(c: DxfContour): List<SegMm> {
             val out = mutableListOf<SegMm>()
@@ -121,12 +123,19 @@ object NesterEngine {
                         out.add(SegMm(p1.first, p1.second, p2.first, p2.second))
                     }
                     is DxfEntity.Arc -> {
-                        val steps = if (e.isFullCircle) 20 else 6
+                        val steps = if (e.isFullCircle) 24 else 12
                         val sRad = Math.toRadians(e.startAngleDeg)
-                        val sweep = if (e.isFullCircle) 360.0 else ((e.endAngleDeg - e.startAngleDeg + 360.0) % 360.0)
+                        val sweep = if (e.isFullCircle) {
+                            360.0
+                        } else if (e.isClockwise) {
+                            ((e.startAngleDeg - e.endAngleDeg + 360.0) % 360.0)
+                        } else {
+                            ((e.endAngleDeg - e.startAngleDeg + 360.0) % 360.0)
+                        }
+                        val dir = if (!e.isFullCircle && e.isClockwise) -1.0 else 1.0
                         var prev = rotPt(e.center.x + e.radius * cos(sRad), e.center.y + e.radius * sin(sRad))
                         for (st in 1..steps) {
-                            val ang = sRad + Math.toRadians(sweep * st / steps)
+                            val ang = sRad + Math.toRadians(dir * sweep * st / steps)
                             val cur = rotPt(e.center.x + e.radius * cos(ang), e.center.y + e.radius * sin(ang))
                             out.add(SegMm(prev.first, prev.second, cur.first, cur.second))
                             prev = cur
@@ -134,7 +143,7 @@ object NesterEngine {
                     }
                 }
             }
-            return simplifySegList(out, 36)
+            return simplifySegList(out, 48)
         }
 
         val rawOuter = mutableListOf<SegMm>()
@@ -164,7 +173,7 @@ object NesterEngine {
         val w = (b[2] - b[0]).coerceAtLeast(0.5)
         val h = (b[3] - b[1]).coerceAtLeast(0.5)
 
-        val normOuter = simplifySegList(rawOuter.map { SegMm(it.x1 - minX, it.y1 - minY, it.x2 - minX, it.y2 - minY) }, 36)
+        val normOuter = simplifySegList(rawOuter.map { SegMm(it.x1 - minX, it.y1 - minY, it.x2 - minX, it.y2 - minY) }, 48)
         val normHoles = rawHoles.map { hl -> hl.map { SegMm(it.x1 - minX, it.y1 - minY, it.x2 - minX, it.y2 - minY) } }
         val normCircles = rawCircles.map { CircleMm(it.cx - minX, it.cy - minY, it.r) }
 
@@ -182,7 +191,8 @@ object NesterEngine {
         val cosA = cos(rad); val sinA = sin(rad)
         val mx = if (placed.mirrorX) -1.0 else 1.0; val my = if (placed.mirrorY) -1.0 else 1.0
         fun tr(lx: Double, ly: Double): Pair<Double, Double> {
-            val sx = lx * mx; val sy = ly * my
+            val sx = lx * mx
+            val sy = (placed.part.height - ly) * my
             return (placed.x + sx * cosA - sy * sinA) to (placed.y + sx * sinA + sy * cosA)
         }
         val segs = mutableListOf<SegMm>()
@@ -195,12 +205,19 @@ object NesterEngine {
                             segs.add(SegMm(p1.first, p1.second, p2.first, p2.second))
                         }
                         is DxfEntity.Arc -> {
-                            val steps = if (e.isFullCircle) 20 else 6
+                            val steps = if (e.isFullCircle) 24 else 12
                             val sRad = Math.toRadians(e.startAngleDeg)
-                            val sweep = if (e.isFullCircle) 360.0 else ((e.endAngleDeg - e.startAngleDeg + 360.0) % 360.0)
+                            val sweep = if (e.isFullCircle) {
+                                360.0
+                            } else if (e.isClockwise) {
+                                ((e.startAngleDeg - e.endAngleDeg + 360.0) % 360.0)
+                            } else {
+                                ((e.endAngleDeg - e.startAngleDeg + 360.0) % 360.0)
+                            }
+                            val dir = if (!e.isFullCircle && e.isClockwise) -1.0 else 1.0
                             var prev = tr(e.center.x + e.radius * cos(sRad), e.center.y + e.radius * sin(sRad))
                             for (st in 1..steps) {
-                                val ang = sRad + Math.toRadians(sweep * st / steps)
+                                val ang = sRad + Math.toRadians(dir * sweep * st / steps)
                                 val cur = tr(e.center.x + e.radius * cos(ang), e.center.y + e.radius * sin(ang))
                                 segs.add(SegMm(prev.first, prev.second, cur.first, cur.second))
                                 prev = cur
@@ -210,8 +227,9 @@ object NesterEngine {
                 }
             }
         }
-        return simplifySegList(segs, 36)
+        return simplifySegList(segs, 48)
     }
+    // === END БЛОК 2 ===
 
 
 
